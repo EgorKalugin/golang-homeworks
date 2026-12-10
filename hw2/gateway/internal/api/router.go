@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"time"
 )
@@ -29,6 +30,11 @@ func NewRouterWithTimeout(h *Handlers, timeout time.Duration) http.Handler {
 	api.HandleFunc("/", notFound)
 
 	root := http.NewServeMux()
+	root.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "pong")
+	})
+	root.HandleFunc("/ping", methodNotAllowed)
 	root.Handle("/api/", http.StripPrefix("/api", api))
 	root.HandleFunc("/", notFound)
 

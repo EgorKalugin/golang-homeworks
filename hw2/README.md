@@ -29,7 +29,84 @@ Gateway imports only `ledger/app`, `ledger/service` and `ledger/domain`.
 `service`, `app` and `domain` are not under `internal/` because Go forbids importing
 another module's `internal` packages, and Gateway is a separate module.
 
-## Quick start
+## Запуск в Docker Compose
+
+Выполняйте команды из каталога `hw2`. Compose находит файл в корне репозитория
+и запускает PostgreSQL и Gateway. Gateway использует Ledger как Go-модуль
+и подключается к PostgreSQL по имени `db` внутри сети Compose. Redis в этой
+конфигурации не нужен, поэтому Gateway работает без кеша.
+
+1. Запустите PostgreSQL и дождитесь статуса `healthy` в `docker compose ps db`.
+
+   ```sh
+   docker compose up -d db
+   docker compose ps db
+   ```
+
+2. Примените миграции Goose с хоста через опубликованный порт `5432`.
+   Если Goose ещё не установлен, выполните `go install github.com/pressly/goose/v3/cmd/goose@latest`
+   и добавьте `$(go env GOPATH)/bin` в `PATH`.
+
+   ```sh
+   export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashcraft?sslmode=disable'
+   goose -dir ./ledger/migrations postgres "$DATABASE_URL" up
+   ```
+
+3. Запустите Gateway и дождитесь статуса `healthy` в `docker compose ps`.
+
+   ```sh
+   docker compose up -d gateway
+   docker compose ps
+   ```
+
+4. Проверьте `/ping` из контейнера и с хоста. Обе команды возвращают `pong`.
+
+   ```sh
+   docker compose exec gateway wget -qO- http://localhost:8080/ping
+   curl -fsS http://localhost:8080/ping
+   ```
+
+   Создайте бюджет и транзакцию, импортируйте ещё одну транзакцию, затем запросите
+   списки и сводку.
+
+   ```sh
+   curl -fsS http://localhost:8080/api/budgets \
+     -H 'Content-Type: application/json' -d '{"category":"hw11-smoke","limit":1000}'
+   curl -fsS http://localhost:8080/api/budgets
+
+   curl -fsS http://localhost:8080/api/transactions \
+     -H 'Content-Type: application/json' \
+     -d '{"amount":450,"category":"hw11-smoke","date":"2025-09-10"}'
+   curl -fsS http://localhost:8080/api/transactions/bulk \
+     -H 'Content-Type: application/json' \
+     -d '[{"amount":70,"category":"hw11-smoke","date":"2025-09-11"}]'
+   curl -fsS http://localhost:8080/api/transactions
+   curl -fsS 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30'
+   ```
+
+### Сборка образов вручную
+
+Для Gateway контекстом сборки служит каталог `hw2`, чтобы Docker мог скопировать
+оба Go-модуля. Ledger собирается из собственного каталога.
+
+```sh
+docker build -f gateway/Dockerfile -t cashcraft-gateway .
+docker build -t cashcraft-ledger ./ledger
+```
+
+Для проверки Gateway через `docker run` оставьте PostgreSQL с применёнными
+миграциями запущенным и освободите порт `8080`. Запустите Gateway в сети Compose.
+
+```sh
+docker compose stop gateway
+docker run --rm --network cashcraft_default -p 8080:8080 \
+  -e 'DATABASE_URL=postgres://postgres:postgres@db:5432/cashcraft?sslmode=disable' \
+  cashcraft-gateway
+```
+
+В другом терминале выполните `curl -fsS http://localhost:8080/ping`.
+
+## Запуск через Go с Redis
 
 ```
 docker run -d --name cashcraft-pg -p 5432:5432 \

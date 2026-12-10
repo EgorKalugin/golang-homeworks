@@ -24,6 +24,8 @@ with the request context. On `Ctrl+C` or `SIGTERM` the server shuts down gracefu
 
 ## Run
 
+For Docker builds and Compose startup, see [the project README](../README.md#запуск-в-docker-compose).
+
 1. Start PostgreSQL and Redis and apply migrations, see [ledger/README.md](../ledger/README.md).
 2. Set the same environment variables as for Ledger and start Gateway:
 
@@ -42,6 +44,7 @@ and `Gateway service started on :8080`. If PostgreSQL is unreachable it logs
 
 | Method | Path                   | Body / query                                              | Success |
 |--------|------------------------|-----------------------------------------------------------|---------|
+| GET    | `/ping`                | —                                                         | `200` with plain text `pong` |
 | POST   | `/api/transactions`    | `{"amount","category","description","date":"YYYY-MM-DD"}` | `201` transaction with DB `id` |
 | POST   | `/api/transactions/bulk` | JSON array of transactions, optional `?workers=4` | `200` with `accepted`, `rejected` and indexed `errors` |
 | GET    | `/api/transactions`    | —                                                         | `200` array, newest first |

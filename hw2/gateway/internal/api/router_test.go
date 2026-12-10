@@ -19,6 +19,19 @@ func do(t *testing.T, h http.Handler, method, path, body string) *httptest.Respo
 	return rec
 }
 
+func TestPing(t *testing.T) {
+	h := NewRouter(NewHandlers(app.NewInMemory()))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ping", nil))
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "pong" {
+		t.Fatalf("GET /ping returned %d %q, want 200 pong", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Errorf("GET /ping Content-Type = %q, want text/plain; charset=utf-8", got)
+	}
+}
+
 func TestAPI(t *testing.T) {
 	h := NewRouter(NewHandlers(app.NewInMemory()))
 
