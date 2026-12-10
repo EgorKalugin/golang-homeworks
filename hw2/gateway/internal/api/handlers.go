@@ -33,6 +33,9 @@ func (h *Handlers) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := h.svc.AddTransaction(r.Context(), tx)
+	if writeTimeoutError(w, err) {
+		return
+	}
 	switch {
 	case domain.IsValidationError(err):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -51,6 +54,9 @@ func (h *Handlers) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) ListTransactions(w http.ResponseWriter, r *http.Request) {
 	txs, err := h.svc.ListTransactions(r.Context())
+	if writeTimeoutError(w, err) {
+		return
+	}
 	if err != nil {
 		log.Printf("list transactions: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -69,6 +75,9 @@ func (h *Handlers) CreateBudget(w http.ResponseWriter, r *http.Request) {
 
 	b := req.ToBudget()
 	err := h.svc.SetBudget(r.Context(), b)
+	if writeTimeoutError(w, err) {
+		return
+	}
 	switch {
 	case domain.IsValidationError(err):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -84,6 +93,9 @@ func (h *Handlers) CreateBudget(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) ListBudgets(w http.ResponseWriter, r *http.Request) {
 	bs, err := h.svc.ListBudgets(r.Context())
+	if writeTimeoutError(w, err) {
+		return
+	}
 	if err != nil {
 		log.Printf("list budgets: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -106,6 +118,9 @@ func (h *Handlers) ReportSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summary, err := h.svc.ReportSummary(r.Context(), from, to)
+	if writeTimeoutError(w, err) {
+		return
+	}
 	switch {
 	case domain.IsValidationError(err):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -132,7 +147,7 @@ func parseDateParam(r *http.Request, name string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("query parameter %q is required (YYYY-MM-DD)", name)
 	}
 	d, err := time.Parse(dateLayout, v)
-	if err != nil {
+	if err != nil || d.Year() < 1 {
 		return time.Time{}, fmt.Errorf("%s must be in format YYYY-MM-DD, got %q", name, v)
 	}
 	return d, nil

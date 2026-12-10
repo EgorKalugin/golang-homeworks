@@ -47,3 +47,38 @@ goose -dir ./ledger/migrations postgres "$DATABASE_URL" up     # roll back: ... 
 
 Environment variables, migrations, cURL examples and tests are described in
 [ledger/README.md](ledger/README.md) and [gateway/README.md](gateway/README.md).
+
+## Сводка расходов
+
+`GET /api/reports/summary` принимает обязательные параметры `from` и `to` в формате
+`YYYY-MM-DD`. Обе даты входят в период. При некорректной дате или `from > to`
+API возвращает `400 Bad Request` с описанием ошибки в поле `error`.
+
+```sh
+curl 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30'
+```
+
+Успешный ответ `200 OK` содержит общий итог и суммы по категориям.
+
+```json
+{
+  "from": "2025-09-01",
+  "to": "2025-09-30",
+  "total": 520,
+  "categories": [
+    {"category": "еда", "total": 450},
+    {"category": "транспорт", "total": 70}
+  ]
+}
+```
+
+## Таймауты запросов
+
+Gateway даёт каждому API-запросу **2 секунды** по умолчанию. Чтобы изменить лимит,
+передайте положительную длительность Go через `REQUEST_TIMEOUT`, например
+`REQUEST_TIMEOUT=50ms go run .` из каталога `gateway`. Без переменной действует
+значение по умолчанию.
+
+При истечении срока Gateway возвращает `504 Gateway Timeout` с JSON
+`{"error":"request timed out or was canceled"}`. Отмена запроса передаётся в Ledger
+и в SQL-запросы. Для отмены используется тот же ответ, если соединение ещё открыто.

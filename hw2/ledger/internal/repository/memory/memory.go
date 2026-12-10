@@ -3,11 +3,13 @@ package memory
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
 
 	"ledger/domain"
+	"ledger/internal/repository"
 )
 
 type BudgetRepository struct {
@@ -21,18 +23,24 @@ func NewBudgetRepository() *BudgetRepository {
 	return &BudgetRepository{budgets: map[string]int{}}
 }
 
-func (r *BudgetRepository) Upsert(_ context.Context, budgets ...domain.Budget) error {
+func (r *BudgetRepository) Upsert(ctx context.Context, budgets ...domain.Budget) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, b := range budgets {
 		r.budgets[b.Category] = b.Limit
 	}
 	return nil
 }
 
-func (r *BudgetRepository) GetByCategory(_ context.Context, category string) (domain.Budget, error) {
+func (r *BudgetRepository) GetByCategory(ctx context.Context, category string) (domain.Budget, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return domain.Budget{}, err
+	}
 	limit, ok := r.budgets[category]
 	if !ok {
 		return domain.Budget{}, domain.ErrBudgetNotFound
@@ -40,9 +48,12 @@ func (r *BudgetRepository) GetByCategory(_ context.Context, category string) (do
 	return domain.Budget{Category: category, Limit: limit}, nil
 }
 
-func (r *BudgetRepository) List(_ context.Context) ([]domain.Budget, error) {
+func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	list := make([]domain.Budget, 0, len(r.budgets))
 	for c, l := range r.budgets {
 		list = append(list, domain.Budget{Category: c, Limit: l})
@@ -63,18 +74,24 @@ func NewExpenseRepository() *ExpenseRepository {
 	return &ExpenseRepository{nextID: 1}
 }
 
-func (r *ExpenseRepository) Add(_ context.Context, tx domain.Transaction) (domain.Transaction, error) {
+func (r *ExpenseRepository) Add(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return domain.Transaction{}, err
+	}
 	tx.ID = r.nextID
 	r.nextID++
 	r.txs = append(r.txs, tx)
 	return tx, nil
 }
 
-func (r *ExpenseRepository) List(_ context.Context) ([]domain.Transaction, error) {
+func (r *ExpenseRepository) List(ctx context.Context) ([]domain.Transaction, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	list := slices.Clone(r.txs)
 	if list == nil {
 		list = []domain.Transaction{}
@@ -88,34 +105,52 @@ func (r *ExpenseRepository) List(_ context.Context) ([]domain.Transaction, error
 	return list, nil
 }
 
-func (r *ExpenseRepository) SumByCategory(_ context.Context, category string) (int, error) {
+func (r *ExpenseRepository) SumByCategory(ctx context.Context, category string) (int, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	sum := 0
 	for _, tx := range r.txs {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		if tx.Category == category {
 			sum += tx.Amount
 		}
 	}
-	return sum, nil
+	return sum, ctx.Err()
 }
 
-func (r *ExpenseRepository) TotalsByCategory(_ context.Context, from, to time.Time) ([]domain.CategoryTotal, error) {
+func (r *ExpenseRepository) TotalsByCategory(ctx context.Context, from, to time.Time) ([]domain.CategoryTotal, error) {
+	amounts, err := r.reportAmounts(ctx, truncateDay(from), truncateDay(to))
+	if err != nil {
+		return nil, err
+	}
+	categories := slices.Sorted(maps.Keys(amounts))
+	return repository.CategoryTotals(ctx, categories, func(ctx context.Context, category string) (int, error) {
+		total := 0
+		for _, amount := range amounts[category] {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			total += amount
+		}
+		return total, nil
+	})
+}
+
+func (r *ExpenseRepository) reportAmounts(ctx context.Context, from, to time.Time) (map[string][]int, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	from, to = truncateDay(from), truncateDay(to)
-	byCategory := map[string]int{}
+	amounts := make(map[string][]int)
 	for _, tx := range r.txs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if d := truncateDay(tx.Date); !d.Before(from) && !d.After(to) {
-			byCategory[tx.Category] += tx.Amount
+			amounts[tx.Category] = append(amounts[tx.Category], tx.Amount)
 		}
 	}
-	totals := make([]domain.CategoryTotal, 0, len(byCategory))
-	for c, t := range byCategory {
-		totals = append(totals, domain.CategoryTotal{Category: c, Total: t})
-	}
-	slices.SortFunc(totals, func(a, b domain.CategoryTotal) int { return cmp.Compare(a.Category, b.Category) })
-	return totals, nil
+	return amounts, ctx.Err()
 }
 
 func truncateDay(t time.Time) time.Time {

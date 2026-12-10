@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ledger/domain"
+	"ledger/internal/repository"
 )
 
 const dateLayout = "2006-01-02"
@@ -64,26 +65,44 @@ func (r *ExpenseRepository) SumByCategory(ctx context.Context, category string) 
 }
 
 func (r *ExpenseRepository) TotalsByCategory(ctx context.Context, from, to time.Time) ([]domain.CategoryTotal, error) {
+	start, end := from.Format(dateLayout), to.Format(dateLayout)
+	categories, err := r.reportCategories(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	return repository.CategoryTotals(ctx, categories, func(ctx context.Context, category string) (int, error) {
+		var total int
+		err := r.db.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(amount), 0)::bigint FROM expenses
+			WHERE category = $1 AND date BETWEEN $2::date AND $3::date`, category, start, end).Scan(&total)
+		if err != nil {
+			return 0, fmt.Errorf("sum expenses for category %q: %w", category, err)
+		}
+		return total, nil
+	})
+}
+
+func (r *ExpenseRepository) reportCategories(ctx context.Context, from, to string) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT category, SUM(amount)::bigint
+		SELECT DISTINCT category
 		FROM expenses
 		WHERE date BETWEEN $1::date AND $2::date
-		GROUP BY category ORDER BY category`, from.Format(dateLayout), to.Format(dateLayout))
+		ORDER BY category`, from, to)
 	if err != nil {
-		return nil, fmt.Errorf("totals by category: %w", err)
+		return nil, fmt.Errorf("list report categories: %w", err)
 	}
 	defer rows.Close()
 
-	totals := []domain.CategoryTotal{}
+	var categories []string
 	for rows.Next() {
-		var ct domain.CategoryTotal
-		if err := rows.Scan(&ct.Category, &ct.Total); err != nil {
-			return nil, fmt.Errorf("totals by category: scan: %w", err)
+		var category string
+		if err := rows.Scan(&category); err != nil {
+			return nil, fmt.Errorf("list report categories: scan: %w", err)
 		}
-		totals = append(totals, ct)
+		categories = append(categories, category)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("totals by category: %w", err)
+		return nil, fmt.Errorf("list report categories: %w", err)
 	}
-	return totals, nil
+	return categories, nil
 }

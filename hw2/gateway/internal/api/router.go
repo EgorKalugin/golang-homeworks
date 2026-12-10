@@ -1,8 +1,15 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"time"
+)
 
 func NewRouter(h *Handlers) http.Handler {
+	return NewRouterWithTimeout(h, DefaultRequestTimeout)
+}
+
+func NewRouterWithTimeout(h *Handlers, timeout time.Duration) http.Handler {
 	api := http.NewServeMux()
 
 	api.HandleFunc("POST /transactions", h.CreateTransaction)
@@ -22,7 +29,7 @@ func NewRouter(h *Handlers) http.Handler {
 	root.Handle("/api/", http.StripPrefix("/api", api))
 	root.HandleFunc("/", notFound)
 
-	return Logging(JSONContentType(root))
+	return Logging(RequestTimeout(timeout, JSONContentType(root)))
 }
 
 func notFound(w http.ResponseWriter, r *http.Request) {

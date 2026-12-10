@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 const (
 	operationTimeout = 5 * time.Second
+	reportHeartbeat  = 400 * time.Millisecond
 	dateLayout       = "2006-01-02"
 )
 
@@ -133,9 +135,33 @@ func (s *ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 		return domain.ReportSummary{}, domain.ErrInvalidPeriod
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		ticker := time.NewTicker(reportHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				log.Print("report summary: calculating")
+			}
+		}
+	}()
+	defer func() {
+		err := ctx.Err()
+		cancel()
+		<-heartbeatDone
+		if err != nil {
+			log.Printf("report summary: canceled: %v; heartbeat stopped", err)
+		}
+	}()
 
 	totals, err := s.expenses.TotalsByCategory(ctx, from, to)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
 	if err != nil {
 		return domain.ReportSummary{}, fmt.Errorf("report summary: %w", err)
 	}
@@ -149,6 +175,9 @@ func (s *ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 	}
 	for _, ct := range totals {
 		summary.Total += ct.Total
+	}
+	if err := ctx.Err(); err != nil {
+		return domain.ReportSummary{}, fmt.Errorf("report summary: %w", err)
 	}
 	return summary, nil
 }

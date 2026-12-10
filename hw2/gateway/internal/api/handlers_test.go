@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"ledger/app"
+	"ledger/domain"
+	"ledger/service"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -198,6 +202,7 @@ func TestReportSummaryAPI(t *testing.T) {
 		{"missing_from", "?to=2025-09-30", `"from" is required`},
 		{"missing_to", "?from=2025-09-01", `"to" is required`},
 		{"bad_date", "?from=01.09.2025&to=2025-09-30", "YYYY-MM-DD"},
+		{"year_zero", "?from=0000-01-01&to=2025-09-30", "YYYY-MM-DD"},
 		{"reversed_period", "?from=2025-09-30&to=2025-09-01", "from must not be after to"},
 	}
 	for _, tt := range badRequests {
@@ -205,6 +210,41 @@ func TestReportSummaryAPI(t *testing.T) {
 			rec := send(t, h, http.MethodGet, "/api/reports/summary"+tt.query, "")
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Contains(t, decode[ErrorResponse](t, rec).Error, tt.wantErr)
+		})
+	}
+}
+
+type blockingService struct {
+	service.Service
+	finished chan error
+}
+
+func (s blockingService) ReportSummary(ctx context.Context, _, _ time.Time) (domain.ReportSummary, error) {
+	<-ctx.Done()
+	s.finished <- ctx.Err()
+	return domain.ReportSummary{}, ctx.Err()
+}
+
+func (s blockingService) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
+	<-ctx.Done()
+	s.finished <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+func TestAPIRequestTimeout(t *testing.T) {
+	for _, path := range []string{"/api/reports/summary?from=2025-09-01&to=2025-09-30", "/api/budgets"} {
+		t.Run(path, func(t *testing.T) {
+			svc := blockingService{finished: make(chan error, 1)}
+			h := NewRouterWithTimeout(NewHandlers(svc), 20*time.Millisecond)
+			rec := send(t, h, http.MethodGet, path, "")
+			require.Equal(t, http.StatusGatewayTimeout, rec.Code)
+			assert.JSONEq(t, `{"error":"request timed out or was canceled"}`, rec.Body.String())
+			select {
+			case err := <-svc.finished:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(time.Second):
+				t.Fatal("service did not stop after the request deadline")
+			}
 		})
 	}
 }

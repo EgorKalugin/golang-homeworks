@@ -18,10 +18,9 @@ defer closeFn()
 srv := &http.Server{Addr: ":8080", Handler: api.NewRouter(api.NewHandlers(svc))}
 ```
 
-Handlers call `svc.SetBudget`, `svc.AddTransaction`, `svc.ReportSummary` and so on, and map
-errors to HTTP codes: `domain.IsValidationError` → `400`, `domain.ErrBudgetExceeded` → `409`,
-anything else → `500`. On `Ctrl+C`/`SIGTERM` the server shuts down gracefully and `closeFn`
-releases the connections.
+Handlers call `svc.SetBudget`, `svc.AddTransaction`, `svc.ReportSummary` and other Ledger methods
+with the request context. On `Ctrl+C` or `SIGTERM` the server shuts down gracefully and
+`closeFn` releases the connections.
 
 ## Run
 
@@ -49,8 +48,9 @@ and `Gateway service started on :8080`. If PostgreSQL is unreachable it logs
 | GET    | `/api/budgets`         | —                                                         | `200` array sorted by category |
 | GET    | `/api/reports/summary` | `?from=YYYY-MM-DD&to=YYYY-MM-DD`                          | `200` `{"from","to","total","categories":[{"category","total"}]}` |
 
-Errors: `400` (invalid JSON/validation/dates), `409` budget exceeded (nothing is
-inserted), `404`/`405`, `500` (e.g. database error, details only in the log).
+Errors include `400` for invalid JSON or validation, `409` for exceeding a budget,
+`404`/`405`, `500` for internal errors and `504` for timeout or cancellation.
+See the [report example and request timeout configuration](../README.md#сводка-расходов).
 
 ## cURL check
 

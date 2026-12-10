@@ -17,6 +17,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	timeout := api.DefaultRequestTimeout
+	if value, ok := os.LookupEnv("REQUEST_TIMEOUT"); ok {
+		var err error
+		timeout, err = time.ParseDuration(value)
+		if err != nil || timeout <= 0 {
+			log.Fatalf("gateway: REQUEST_TIMEOUT must be a positive Go duration, got %q", value)
+		}
+	}
+
 	svc, closeFn, err := app.New(ctx)
 	if err != nil {
 		log.Fatalf("gateway: cannot start ledger: %v", err)
@@ -25,7 +34,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:    ":8080",
-		Handler: api.NewRouter(api.NewHandlers(svc)),
+		Handler: api.NewRouterWithTimeout(api.NewHandlers(svc), timeout),
 	}
 
 	go func() {

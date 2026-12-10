@@ -48,7 +48,7 @@ func Open(t *testing.T) *sql.DB {
 
 func Truncate(t *testing.T, conn *sql.DB) {
 	t.Helper()
-	if _, err := conn.Exec(`TRUNCATE budgets, expenses RESTART IDENTITY`); err != nil {
+	if _, err := conn.ExecContext(context.Background(), `TRUNCATE budgets, expenses RESTART IDENTITY`); err != nil {
 		t.Fatalf("testdb: truncate: %v", err)
 	}
 }

@@ -95,7 +95,7 @@ type ExpenseRepository interface {
 	Add(ctx, tx Transaction) (Transaction, error)    // INSERT ... RETURNING id
 	List(ctx) ([]Transaction, error)                 // ORDER BY date DESC, id DESC
 	SumByCategory(ctx, category) (int, error)        // COALESCE(SUM(amount), 0)
-	TotalsByCategory(ctx, from, to) ([]CategoryTotal, error) // SUM ... GROUP BY category, for reports
+	TotalsByCategory(ctx, from, to) ([]CategoryTotal, error) // concurrent sums for the report period
 }
 ```
 
@@ -111,8 +111,12 @@ type ExpenseRepository interface {
   The check and the insert run under a mutex in the service.
 - Validation errors are returned as is (e.g. `limit must be positive, got 0`), so callers can
   show them; `domain.IsValidationError(err)` tells them apart from storage errors.
-- `ReportSummary(ctx, from, to)` — `ErrInvalidPeriod` if `from > to`, then `TotalsByCategory`
-  (cached in Redis for 30s, so a new transaction shows up in a cached report after at most 30s).
+- `ReportSummary(ctx, from, to)` returns `ErrInvalidPeriod` if `from > to`. On a cache
+  miss, Ledger finds the categories with expenses in the inclusive interval, sums each
+  category in a separate goroutine, and waits for every worker. SQL queries use the
+  request context. While the report is running, Ledger logs a heartbeat every 400 ms.
+  Cancellation stops the workers and the heartbeat. Successful results are cached in
+  Redis for 30s.
 
 ## Initialization
 
