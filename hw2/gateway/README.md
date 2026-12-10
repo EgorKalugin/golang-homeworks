@@ -43,6 +43,7 @@ and `Gateway service started on :8080`. If PostgreSQL is unreachable it logs
 | Method | Path                   | Body / query                                              | Success |
 |--------|------------------------|-----------------------------------------------------------|---------|
 | POST   | `/api/transactions`    | `{"amount","category","description","date":"YYYY-MM-DD"}` | `201` transaction with DB `id` |
+| POST   | `/api/transactions/bulk` | JSON array of transactions, optional `?workers=4` | `200` with `accepted`, `rejected` and indexed `errors` |
 | GET    | `/api/transactions`    | —                                                         | `200` array, newest first |
 | POST   | `/api/budgets`         | `{"category","limit"}` (creates or updates)               | `201` budget |
 | GET    | `/api/budgets`         | —                                                         | `200` array sorted by category |
@@ -51,6 +52,7 @@ and `Gateway service started on :8080`. If PostgreSQL is unreachable it logs
 Errors include `400` for invalid JSON or validation, `409` for exceeding a budget,
 `404`/`405`, `500` for internal errors and `504` for timeout or cancellation.
 See the [report example and request timeout configuration](../README.md#сводка-расходов).
+The [bulk import examples](../README.md#пакетный-импорт-транзакций) show the request and response.
 
 ## cURL check
 

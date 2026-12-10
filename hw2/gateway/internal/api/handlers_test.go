@@ -231,12 +231,22 @@ func (s blockingService) ListBudgets(ctx context.Context) ([]domain.Budget, erro
 	return nil, ctx.Err()
 }
 
+func (s blockingService) ImportTransactions(ctx context.Context, _ []domain.Transaction, _ int) (domain.TransactionImportSummary, error) {
+	<-ctx.Done()
+	s.finished <- ctx.Err()
+	return domain.TransactionImportSummary{}, ctx.Err()
+}
+
 func TestAPIRequestTimeout(t *testing.T) {
-	for _, path := range []string{"/api/reports/summary?from=2025-09-01&to=2025-09-30", "/api/budgets"} {
-		t.Run(path, func(t *testing.T) {
+	for _, request := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/reports/summary?from=2025-09-01&to=2025-09-30", ""},
+		{http.MethodGet, "/api/budgets", ""},
+		{http.MethodPost, bulkPath, `[{"amount":1,"category":"food","date":"2025-09-10"}]`},
+	} {
+		t.Run(request.path, func(t *testing.T) {
 			svc := blockingService{finished: make(chan error, 1)}
 			h := NewRouterWithTimeout(NewHandlers(svc), 20*time.Millisecond)
-			rec := send(t, h, http.MethodGet, path, "")
+			rec := send(t, h, request.method, request.path, request.body)
 			require.Equal(t, http.StatusGatewayTimeout, rec.Code)
 			assert.JSONEq(t, `{"error":"request timed out or was canceled"}`, rec.Body.String())
 			select {
@@ -258,6 +268,7 @@ func TestRouting(t *testing.T) {
 		wantBody   string
 	}{
 		{"method_not_allowed_transactions", http.MethodDelete, "/api/transactions", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`},
+		{"method_not_allowed_bulk", http.MethodGet, bulkPath, http.StatusMethodNotAllowed, `{"error":"method not allowed"}`},
 		{"method_not_allowed_budgets", http.MethodPut, "/api/budgets", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`},
 		{"method_not_allowed_reports", http.MethodPost, "/api/reports/summary", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`},
 		{"unknown_api_path", http.MethodGet, "/api/unknown", http.StatusNotFound, `{"error":"not found"}`},

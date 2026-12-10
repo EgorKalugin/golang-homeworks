@@ -102,6 +102,26 @@ func TestLedgerOnPostgres(t *testing.T) {
 	assert.Equal(t, []domain.Budget{{Category: "еда", Limit: 6000}, {Category: "транспорт", Limit: 20000}}, bs)
 }
 
+func TestImportTransactionsOnPostgres(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := t.Context()
+	require.NoError(t, svc.SetBudget(ctx, domain.Budget{Category: "food", Limit: 10}))
+
+	txs := make([]domain.Transaction, 20)
+	for i := range txs {
+		txs[i] = domain.Transaction{Amount: 1, Category: "food", Date: time.Now()}
+	}
+	summary, err := svc.ImportTransactions(ctx, txs, 8)
+	require.NoError(t, err)
+	assert.EqualValues(t, 10, summary.Accepted)
+	assert.EqualValues(t, 10, summary.Rejected)
+	assert.Len(t, summary.Errors, 10)
+
+	saved, err := svc.ListTransactions(ctx)
+	require.NoError(t, err)
+	assert.Len(t, saved, 10)
+}
+
 func TestCaching(t *testing.T) {
 	svc, kv := newTestService(t)
 	ctx := context.Background()

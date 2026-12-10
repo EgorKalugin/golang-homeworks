@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"sync"
+	"slices"
 	"time"
 
 	"ledger/domain"
@@ -25,6 +25,7 @@ type Service interface {
 	ListBudgets(ctx context.Context) ([]domain.Budget, error)
 
 	AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error)
+	ImportTransactions(ctx context.Context, txs []domain.Transaction, workers int) (domain.TransactionImportSummary, error)
 	ListTransactions(ctx context.Context) ([]domain.Transaction, error)
 
 	ReportSummary(ctx context.Context, from, to time.Time) (domain.ReportSummary, error)
@@ -34,11 +35,15 @@ type ledger struct {
 	budgets  domain.BudgetRepository
 	expenses domain.ExpenseRepository
 
-	mu sync.Mutex
+	categories categoryLocks
 }
 
 func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository) Service {
-	return &ledger{budgets: budgets, expenses: expenses}
+	return &ledger{
+		budgets:    budgets,
+		expenses:   expenses,
+		categories: categoryLocks{held: make(map[string]chan struct{})},
+	}
 }
 
 func (s *ledger) SetBudget(ctx context.Context, b domain.Budget) error {
@@ -48,8 +53,11 @@ func (s *ledger) SetBudget(ctx context.Context, b domain.Budget) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.categories.lock(ctx, b.Category)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := s.budgets.Upsert(ctx, b); err != nil {
 		return fmt.Errorf("set budget: %w", err)
 	}
@@ -72,8 +80,19 @@ func (s *ledger) LoadBudgets(ctx context.Context, r io.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	categories := make([]string, 0, len(loaded))
+	for _, b := range loaded {
+		categories = append(categories, b.Category)
+	}
+	// Acquire overlapping sets of categories in the same order.
+	slices.Sort(categories)
+	for _, category := range slices.Compact(categories) {
+		unlock, err := s.categories.lock(ctx, category)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	if err := s.budgets.Upsert(ctx, loaded...); err != nil {
 		return fmt.Errorf("load budgets: %w", err)
 	}
@@ -87,14 +106,21 @@ func (s *ledger) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 }
 
 func (s *ledger) AddTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	return s.addTransaction(ctx, tx)
+}
+
+func (s *ledger) addTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
 	if err := tx.Validate(); err != nil {
 		return domain.Transaction{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.categories.lock(ctx, tx.Category)
+	if err != nil {
+		return domain.Transaction{}, err
+	}
+	defer unlock()
 	if err := s.checkBudget(ctx, tx); err != nil {
 		return domain.Transaction{}, err
 	}
@@ -117,7 +143,7 @@ func (s *ledger) checkBudget(ctx context.Context, tx domain.Transaction) error {
 	if err != nil {
 		return fmt.Errorf("get spent: %w", err)
 	}
-	if spent+tx.Amount > b.Limit {
+	if spent > b.Limit-tx.Amount {
 		return fmt.Errorf("%w: category %q: spent %d + %d > limit %d",
 			domain.ErrBudgetExceeded, tx.Category, spent, tx.Amount, b.Limit)
 	}

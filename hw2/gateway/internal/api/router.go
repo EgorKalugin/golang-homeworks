@@ -16,6 +16,9 @@ func NewRouterWithTimeout(h *Handlers, timeout time.Duration) http.Handler {
 	api.HandleFunc("GET /transactions", h.ListTransactions)
 	api.HandleFunc("/transactions", methodNotAllowed)
 
+	api.HandleFunc("POST /transactions/bulk", h.ImportTransactions)
+	api.HandleFunc("/transactions/bulk", methodNotAllowed)
+
 	api.HandleFunc("POST /budgets", h.CreateBudget)
 	api.HandleFunc("GET /budgets", h.ListBudgets)
 	api.HandleFunc("/budgets", methodNotAllowed)

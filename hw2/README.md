@@ -48,6 +48,44 @@ goose -dir ./ledger/migrations postgres "$DATABASE_URL" up     # roll back: ... 
 Environment variables, migrations, cURL examples and tests are described in
 [ledger/README.md](ledger/README.md) and [gateway/README.md](gateway/README.md).
 
+## Пакетный импорт транзакций
+
+`POST /api/transactions/bulk` принимает JSON-массив объектов с теми же полями,
+что и `POST /api/transactions`: `amount`, `category`, необязательное `description`
+и `date` в формате `YYYY-MM-DD`. Параметр `workers` задаёт положительное целое
+число воркеров. По умолчанию их 4.
+
+```sh
+curl -i 'http://localhost:8080/api/transactions/bulk?workers=4' \
+  -H 'Content-Type: application/json' \
+  -d '[
+    {"amount":70,"category":"транспорт","description":"проезд","date":"2025-09-10"},
+    {"amount":0,"category":"еда","date":"2025-09-10"}
+  ]'
+
+curl -i 'http://localhost:8080/api/transactions/bulk' \
+  -H 'Content-Type: application/json' --data-binary @transactions.json
+```
+
+Для завершившегося импорта Gateway возвращает `200 OK`, даже если часть
+транзакций или весь пакет отклонены. В `errors` указаны индексы элементов
+исходного массива, начиная с нуля. Порядок сохранения транзакций зависит
+от работы воркеров.
+
+```json
+{
+  "accepted": 1,
+  "rejected": 1,
+  "errors": [{"index": 1, "error": "amount must be positive, got 0"}]
+}
+```
+
+Пустой массив даёт ответ `{"accepted":0,"rejected":0,"errors":[]}`. Некорректный
+JSON, тело другого типа или неверный `workers` дают `400 Bad Request`.
+При таймауте или отмене Gateway использует ответ `504 Gateway Timeout` из ДЗ 9
+с телом `{"error":"request timed out or was canceled"}`. Уже сохранённые
+транзакции остаются в базе.
+
 ## Сводка расходов
 
 `GET /api/reports/summary` принимает обязательные параметры `from` и `to` в формате

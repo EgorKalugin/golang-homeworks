@@ -100,7 +100,7 @@ type ExpenseRepository interface {
 ```
 
 `service.Service`: `SetBudget`, `LoadBudgets` (JSON array, all or nothing), `ListBudgets`,
-`AddTransaction`, `ListTransactions`, `ReportSummary`. All methods take `context.Context`.
+`AddTransaction`, `ImportTransactions`, `ListTransactions`, `ReportSummary`. All methods take `context.Context`.
 
 ## How it works
 
@@ -108,7 +108,12 @@ type ExpenseRepository interface {
 - `AddTransaction` — `Validate()`, then the budget rule: `GetByCategory` + `SumByCategory`;
   if `spent + amount > limit` it returns `ErrBudgetExceeded` and inserts nothing. Categories
   without a budget are not limited. Otherwise `Add` returns the transaction with its ID.
-  The check and the insert run under a mutex in the service.
+  The service serializes the check and insert with other transactions and budget updates
+  for that category. Different categories can proceed concurrently.
+- `ImportTransactions(ctx, txs, workers)` feeds transactions to a worker pool. Workers
+  use the same validation, budget check and insert as `AddTransaction`. A collector
+  returns accepted and rejected counts and failures sorted by input index. On cancellation
+  the service returns the results collected so far along with the context error.
 - Validation errors are returned as is (e.g. `limit must be positive, got 0`), so callers can
   show them; `domain.IsValidationError(err)` tells them apart from storage errors.
 - `ReportSummary(ctx, from, to)` returns `ErrInvalidPeriod` if `from > to`. On a cache
