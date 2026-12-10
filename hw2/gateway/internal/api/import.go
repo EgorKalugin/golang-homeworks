@@ -4,15 +4,25 @@ import (
 	"cmp"
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 	"slices"
 	"strconv"
 
-	"ledger/domain"
+	ledgerv1 "gateway/ledger/v1"
 )
 
 const defaultImportWorkers = 4
+
+type importError struct {
+	Index int    `json:"index"`
+	Error string `json:"error"`
+}
+
+type importResponse struct {
+	Accepted int64         `json:"accepted"`
+	Rejected int64         `json:"rejected"`
+	Errors   []importError `json:"errors"`
+}
 
 func (h *Handlers) ImportTransactions(w http.ResponseWriter, r *http.Request) {
 	workers := defaultImportWorkers
@@ -36,49 +46,46 @@ func (h *Handlers) ImportTransactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	txs := make([]domain.Transaction, 0, len(items))
+	req := &ledgerv1.ImportTransactionsRequest{
+		Workers:      int64(workers),
+		Transactions: make([]*ledgerv1.CreateTransactionRequest, 0, len(items)),
+	}
 	indices := make([]int, 0, len(items))
-	failures := []domain.TransactionImportError{}
+	failures := []importError{}
 	for index, item := range items {
 		if writeTimeoutError(w, r.Context().Err()) {
 			return
 		}
-		var request *CreateTransactionRequest
-		if err := json.Unmarshal(item, &request); err != nil {
-			failures = append(failures, domain.TransactionImportError{Index: index, Error: err.Error()})
+		var tx *CreateTransactionRequest
+		if err := json.Unmarshal(item, &tx); err != nil {
+			failures = append(failures, importError{Index: index, Error: err.Error()})
 			continue
 		}
-		if request == nil {
-			failures = append(failures, domain.TransactionImportError{Index: index, Error: "expected a transaction object"})
+		if tx == nil {
+			failures = append(failures, importError{Index: index, Error: "expected a transaction object"})
 			continue
 		}
-		tx, err := request.ToTransaction()
-		if err != nil {
-			failures = append(failures, domain.TransactionImportError{Index: index, Error: err.Error()})
-			continue
-		}
-		txs = append(txs, tx)
+		req.Transactions = append(req.Transactions, tx.proto())
 		indices = append(indices, index)
 	}
 
-	summary, err := h.svc.ImportTransactions(r.Context(), txs, workers)
-	if writeTimeoutError(w, err) {
-		return
-	}
+	summary, err := h.ledger.ImportTransactions(r.Context(), req)
 	if err != nil {
-		log.Printf("import transactions: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, err)
 		return
 	}
 
-	summary.Rejected += int64(len(failures))
-	for _, failure := range summary.Errors {
-		failure.Index = indices[failure.Index]
-		failures = append(failures, failure)
+	rejected := summary.GetRejected() + int64(len(failures))
+	for _, failure := range summary.GetErrors() {
+		index := failure.GetIndex()
+		if index < 0 || index >= int64(len(indices)) {
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		failures = append(failures, importError{Index: indices[index], Error: failure.GetError()})
 	}
-	slices.SortFunc(failures, func(a, b domain.TransactionImportError) int {
+	slices.SortFunc(failures, func(a, b importError) int {
 		return cmp.Compare(a.Index, b.Index)
 	})
-	summary.Errors = failures
-	writeJSON(w, http.StatusOK, summary)
+	writeJSON(w, http.StatusOK, importResponse{Accepted: summary.GetAccepted(), Rejected: rejected, Errors: failures})
 }

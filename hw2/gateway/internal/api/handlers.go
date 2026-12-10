@@ -2,21 +2,24 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"ledger/domain"
-	"ledger/service"
 	"log"
 	"net/http"
 	"time"
+
+	ledgerv1 "gateway/ledger/v1"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type Handlers struct {
-	svc service.Service
+	ledger ledgerv1.LedgerServiceClient
 }
 
-func NewHandlers(svc service.Service) *Handlers {
-	return &Handlers{svc: svc}
+func NewHandlers(ledger ledgerv1.LedgerServiceClient) *Handlers {
+	return &Handlers{ledger: ledger}
 }
 
 func (h *Handlers) CreateTransaction(w http.ResponseWriter, r *http.Request) {
@@ -26,44 +29,21 @@ func (h *Handlers) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := req.ToTransaction()
+	created, err := h.ledger.AddTransaction(r.Context(), req.proto())
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeRPCError(w, err)
 		return
 	}
-
-	created, err := h.svc.AddTransaction(r.Context(), tx)
-	if writeTimeoutError(w, err) {
-		return
-	}
-	switch {
-	case domain.IsValidationError(err):
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	case errors.Is(err, domain.ErrBudgetExceeded):
-		writeError(w, http.StatusConflict, "budget exceeded")
-		return
-	case err != nil:
-		log.Printf("add transaction: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
-
 	writeJSON(w, http.StatusCreated, NewTransactionResponse(created))
 }
 
 func (h *Handlers) ListTransactions(w http.ResponseWriter, r *http.Request) {
-	txs, err := h.svc.ListTransactions(r.Context())
-	if writeTimeoutError(w, err) {
-		return
-	}
+	res, err := h.ledger.ListTransactions(r.Context(), &emptypb.Empty{})
 	if err != nil {
-		log.Printf("list transactions: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, err)
 		return
 	}
-
-	writeJSON(w, http.StatusOK, NewTransactionResponses(txs))
+	writeJSON(w, http.StatusOK, NewTransactionResponses(res.GetTransactions()))
 }
 
 func (h *Handlers) CreateBudget(w http.ResponseWriter, r *http.Request) {
@@ -73,64 +53,43 @@ func (h *Handlers) CreateBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b := req.ToBudget()
-	err := h.svc.SetBudget(r.Context(), b)
-	if writeTimeoutError(w, err) {
+	budget, err := h.ledger.SetBudget(r.Context(), &ledgerv1.CreateBudgetRequest{
+		Category: req.Category,
+		Limit:    int64(req.Limit),
+	})
+	if err != nil {
+		writeRPCError(w, err)
 		return
 	}
-	switch {
-	case domain.IsValidationError(err):
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	case err != nil:
-		log.Printf("set budget: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, NewBudgetResponse(b))
+	writeJSON(w, http.StatusCreated, NewBudgetResponse(budget))
 }
 
 func (h *Handlers) ListBudgets(w http.ResponseWriter, r *http.Request) {
-	bs, err := h.svc.ListBudgets(r.Context())
-	if writeTimeoutError(w, err) {
-		return
-	}
+	res, err := h.ledger.ListBudgets(r.Context(), &emptypb.Empty{})
 	if err != nil {
-		log.Printf("list budgets: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeRPCError(w, err)
 		return
 	}
-
-	writeJSON(w, http.StatusOK, NewBudgetResponses(bs))
+	writeJSON(w, http.StatusOK, NewBudgetResponses(res.GetBudgets()))
 }
 
 func (h *Handlers) ReportSummary(w http.ResponseWriter, r *http.Request) {
-	from, err := parseDateParam(r, "from")
+	from, err := dateParam(r, "from")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	to, err := parseDateParam(r, "to")
+	to, err := dateParam(r, "to")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	summary, err := h.svc.ReportSummary(r.Context(), from, to)
-	if writeTimeoutError(w, err) {
+	summary, err := h.ledger.GetReportSummary(r.Context(), &ledgerv1.ReportSummaryRequest{From: from, To: to})
+	if err != nil {
+		writeRPCError(w, err)
 		return
 	}
-	switch {
-	case domain.IsValidationError(err):
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	case err != nil:
-		log.Printf("report summary: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
-
 	writeJSON(w, http.StatusOK, NewReportSummaryResponse(summary))
 }
 
@@ -141,14 +100,28 @@ func decodeJSON(r *http.Request, dst any) error {
 	return nil
 }
 
-func parseDateParam(r *http.Request, name string) (time.Time, error) {
-	v := r.URL.Query().Get(name)
-	if v == "" {
-		return time.Time{}, fmt.Errorf("query parameter %q is required (YYYY-MM-DD)", name)
+func dateParam(r *http.Request, name string) (string, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return "", fmt.Errorf("query parameter %q is required (YYYY-MM-DD)", name)
 	}
-	d, err := time.Parse(dateLayout, v)
-	if err != nil || d.Year() < 1 {
-		return time.Time{}, fmt.Errorf("%s must be in format YYYY-MM-DD, got %q", name, v)
+	date, err := time.Parse("2006-01-02", value)
+	if err != nil || date.Year() < 1 {
+		return "", fmt.Errorf("%s must be in format YYYY-MM-DD, got %q", name, value)
 	}
-	return d, nil
+	return value, nil
+}
+
+func writeRPCError(w http.ResponseWriter, err error) {
+	switch status.Code(err) {
+	case codes.InvalidArgument:
+		writeError(w, http.StatusBadRequest, status.Convert(err).Message())
+	case codes.FailedPrecondition, codes.Aborted:
+		writeError(w, http.StatusConflict, "budget exceeded")
+	case codes.DeadlineExceeded:
+		writeError(w, http.StatusGatewayTimeout, timeoutMessage)
+	default:
+		log.Printf("ledger RPC: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+	}
 }

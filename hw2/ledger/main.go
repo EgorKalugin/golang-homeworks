@@ -1,93 +1,88 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"flag"
 	"fmt"
-	"ledger/app"
-	"ledger/domain"
-	"ledger/service"
 	"log"
+	"math"
+	"net"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
+
+	"ledger/app"
+	"ledger/internal/rpc"
+	ledgerv1 "ledger/ledger/v1"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 func main() {
 	budgetsFile := flag.String("budgets", "", "JSON file with budgets to upsert on start (e.g. budgets.json)")
 	flag.Parse()
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, *budgetsFile); err != nil {
+		log.Fatalf("ledger: %v", err)
+	}
+}
+
+func run(ctx context.Context, budgetsFile string) error {
 	svc, closeFn, err := app.New(ctx)
 	if err != nil {
-		log.Fatalf("ledger: cannot start: %v\n"+
-			"check that PostgreSQL is running, DATABASE_URL (or DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME) is correct "+
-			"and migrations are applied: goose -dir ./migrations postgres \"$DATABASE_URL\" up", err)
+		return fmt.Errorf("initialize service: %w", err)
 	}
 	defer closeFn()
-	log.Println("Ledger service started")
 
-	fmt.Println("--- CheckValid demo ---")
-	checks := []domain.Validatable{
-		domain.Transaction{Amount: 100, Category: "food", Date: time.Now()},
-		domain.Transaction{Amount: -50, Category: "food", Date: time.Now()},
-		domain.Transaction{Amount: 100, Category: "", Date: time.Now()},
-		domain.Transaction{Amount: 100, Category: "food"},
-		domain.Budget{Category: "food", Limit: 1000},
-		domain.Budget{Category: "food", Limit: 0},
-		domain.Budget{Category: "", Limit: 1000},
-	}
-	for _, v := range checks {
-		if err := domain.CheckValid(v); err != nil {
-			fmt.Printf("invalid %T %+v: %v\n", v, v, err)
-			continue
-		}
-		fmt.Printf("valid   %T %+v\n", v, v)
-	}
-	fmt.Println("------------------------")
-
-	if err := run(ctx, svc, *budgetsFile); err != nil {
-		log.Printf("ledger: %v", err)
-		closeFn()
-		os.Exit(1)
-	}
-}
-
-func run(ctx context.Context, svc service.Service, budgetsFile string) error {
 	if budgetsFile != "" {
-		if err := loadBudgetsFromFile(ctx, svc, budgetsFile); err != nil {
+		file, err := os.Open(budgetsFile)
+		if err != nil {
+			return fmt.Errorf("open budgets file: %w", err)
+		}
+		defer file.Close()
+		if err := svc.LoadBudgets(ctx, file); err != nil {
 			return err
 		}
-		log.Printf("budgets loaded from %s", budgetsFile)
+		log.Printf("ledger: budgets loaded from %s", budgetsFile)
 	}
 
-	budgets, err := svc.ListBudgets(ctx)
+	port := os.Getenv("LEDGER_PORT")
+	if port == "" {
+		port = "50051"
+	}
+	addr := net.JoinHostPort("0.0.0.0", port)
+	listener, err := net.Listen("tcp4", addr)
 	if err != nil {
-		return err
+		return fmt.Errorf("listen: %w", err)
 	}
-	fmt.Printf("budgets in database: %d\n", len(budgets))
-	for _, b := range budgets {
-		fmt.Printf("  %s: %d\n", b.Category, b.Limit)
-	}
+	defer listener.Close()
 
-	txs, err := svc.ListTransactions(ctx)
-	if err != nil {
-		return err
+	// Bulk imports can exceed gRPC's default receive limit.
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(math.MaxInt32))
+	ledgerv1.RegisterLedgerServiceServer(server, rpc.NewServer(svc))
+	healthServer := health.NewServer()
+	healthServer.SetServingStatus(ledgerv1.LedgerService_ServiceDesc.ServiceName, healthpb.HealthCheckResponse_SERVING)
+	healthpb.RegisterHealthServer(server, healthServer)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		healthServer.Shutdown()
+		timer := time.AfterFunc(5*time.Second, server.Stop)
+		defer timer.Stop()
+		server.GracefulStop()
+	}()
+
+	log.Printf("ledger: gRPC listening on %s", listener.Addr())
+	if err := server.Serve(listener); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("serve gRPC: %w", err)
 	}
-	fmt.Printf("transactions in database: %d\n", len(txs))
-	for _, tx := range txs {
-		fmt.Printf("  #%d %s %d (%s) %s\n",
-			tx.ID, tx.Category, tx.Amount, tx.Description, tx.Date.Format("2006-01-02"))
-	}
+	<-stopped
 	return nil
-}
-
-func loadBudgetsFromFile(ctx context.Context, svc service.Service, path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open budgets file: %w", err)
-	}
-	defer f.Close()
-
-	return svc.LoadBudgets(ctx, bufio.NewReader(f))
 }

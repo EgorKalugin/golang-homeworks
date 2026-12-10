@@ -2,8 +2,9 @@
 
 Ledger holds the business logic (validation, budgets, transactions, reports).
 Data lives in **PostgreSQL**. Report results (and the budgets list) are cached
-in **Redis** for a short TTL. Gateway gets a ready service from `app.New` and
-works only through the `service.Service` interface.
+in **Redis** for a short TTL when available. The Ledger gRPC server exposes
+the `service.Service` operations to Gateway. For the three-service stack, see the
+[repository README](../../README.md).
 
 ## 1. Start PostgreSQL and Redis
 
@@ -21,6 +22,7 @@ With a local PostgreSQL install, create the database yourself:
 
 | Variable         | Default          | Purpose |
 |------------------|------------------|---------|
+| `LEDGER_PORT`    | `50051`          | gRPC port on `0.0.0.0` |
 | `DATABASE_URL`   | —                | PostgreSQL DSN; takes priority over `DB_*` |
 | `DB_HOST`        | `localhost`      | used when `DATABASE_URL` is empty |
 | `DB_PORT`        | `5432`           | |
@@ -49,9 +51,9 @@ Migrations are in `ledger/migrations/`:
 Run from the repository root, before the first start and after every schema change:
 
 ```
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" up      # apply
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" status  # check
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" down    # roll back the last migration
+goose -dir ./hw2/ledger/migrations postgres "$DATABASE_URL" up      # apply
+goose -dir ./hw2/ledger/migrations postgres "$DATABASE_URL" status  # check
+goose -dir ./hw2/ledger/migrations postgres "$DATABASE_URL" down    # roll back the last migration
 ```
 
 Start Ledger (and then Gateway) only after `goose up` succeeds.
@@ -59,15 +61,16 @@ Start Ledger (and then Gateway) only after `goose up` succeeds.
 ## 4. Run
 
 ```
-cd ledger
-go run .                          # connect, print stored budgets and transactions
-go run . -budgets budgets.json    # also upsert budgets from the JSON file
+cd hw2/ledger
+go run .                          # start the gRPC server
+go run . -budgets budgets.json    # upsert budgets before serving
 ```
 
 On start Ledger pings PostgreSQL and logs `ledger: connected to PostgreSQL`,
-then logs `ledger: connected to Redis at ...`. If PostgreSQL is unreachable it
-prints the reason and exits with code 1. If Redis is unreachable it logs a
-warning and works without the cache.
+then initializes the optional Redis cache. Once ready, it logs
+`ledger: gRPC listening on 0.0.0.0:50051`. If PostgreSQL is unreachable it
+prints the reason and exits with code 1. If Redis is unreachable it serves
+requests using PostgreSQL.
 
 The pool is limited to 10 open / 5 idle connections, max lifetime 30 minutes.
 
@@ -79,6 +82,7 @@ The pool is limited to 10 open / 5 idle connections, max lifetime 30 minutes.
 | `internal/repository/pg` | repository | `BudgetRepository`, `ExpenseRepository` on `*sql.DB` |
 | `internal/repository/cached` | repository | Redis decorators: `budgets:all` and `report:summary:<from>:<to>` (TTL 30s) |
 | `internal/repository/memory` | repository | in-memory implementation for tests |
+| `internal/rpc` | transport | gRPC handlers, message conversion and status mapping |
 | `service` | service | `Service` interface and its implementation |
 | `app` | assembly | `ConfigFromEnv`, `New(ctx)`, `NewWithConfig(ctx, cfg)`, `NewInMemory()` |
 | `internal/db`, `internal/cache` | infrastructure | `sql.Open("pgx")` + pool + `Ping`; go-redis client |
@@ -144,6 +148,6 @@ the service is built without the cache decorators.
 
 ```
 createdb -h localhost -U postgres cashapp_test   # or: docker exec cashcraft-pg createdb -U postgres cashapp_test
-goose -dir ./ledger/migrations postgres "postgres://postgres:postgres@localhost:5432/cashapp_test?sslmode=disable" up
-cd ledger && go test ./... -cover
+goose -dir ./hw2/ledger/migrations postgres "postgres://postgres:postgres@localhost:5432/cashapp_test?sslmode=disable" up
+go -C hw2/ledger test ./... -cover
 ```

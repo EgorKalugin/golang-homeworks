@@ -1,12 +1,6 @@
 package api
 
-import (
-	"fmt"
-	"ledger/domain"
-	"time"
-)
-
-const dateLayout = "2006-01-02"
+import ledgerv1 "gateway/ledger/v1"
 
 type CreateTransactionRequest struct {
 	Amount      int    `json:"amount"`
@@ -16,8 +10,8 @@ type CreateTransactionRequest struct {
 }
 
 type TransactionResponse struct {
-	ID          int    `json:"id"`
-	Amount      int    `json:"amount"`
+	ID          int64  `json:"id"`
+	Amount      int64  `json:"amount"`
 	Category    string `json:"category"`
 	Description string `json:"description"`
 	Date        string `json:"date"`
@@ -30,18 +24,18 @@ type CreateBudgetRequest struct {
 
 type BudgetResponse struct {
 	Category string `json:"category"`
-	Limit    int    `json:"limit"`
+	Limit    int64  `json:"limit"`
 }
 
 type CategoryTotalResponse struct {
 	Category string `json:"category"`
-	Total    int    `json:"total"`
+	Total    int64  `json:"total"`
 }
 
 type ReportSummaryResponse struct {
 	From       string                  `json:"from"`
 	To         string                  `json:"to"`
-	Total      int                     `json:"total"`
+	Total      int64                   `json:"total"`
 	Categories []CategoryTotalResponse `json:"categories"`
 }
 
@@ -49,33 +43,26 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
-func (r CreateTransactionRequest) ToTransaction() (domain.Transaction, error) {
-	tx := domain.Transaction{
-		Amount:      r.Amount,
+func (r CreateTransactionRequest) proto() *ledgerv1.CreateTransactionRequest {
+	return &ledgerv1.CreateTransactionRequest{
+		Amount:      int64(r.Amount),
 		Category:    r.Category,
 		Description: r.Description,
+		Date:        r.Date,
 	}
-	if r.Date != "" {
-		d, err := time.Parse(dateLayout, r.Date)
-		if err != nil {
-			return domain.Transaction{}, fmt.Errorf("date must be in format YYYY-MM-DD, got %q", r.Date)
-		}
-		tx.Date = d
-	}
-	return tx, nil
 }
 
-func NewTransactionResponse(tx domain.Transaction) TransactionResponse {
+func NewTransactionResponse(tx *ledgerv1.Transaction) TransactionResponse {
 	return TransactionResponse{
-		ID:          tx.ID,
-		Amount:      tx.Amount,
-		Category:    tx.Category,
-		Description: tx.Description,
-		Date:        tx.Date.Format(dateLayout),
+		ID:          tx.GetId(),
+		Amount:      tx.GetAmount(),
+		Category:    tx.GetCategory(),
+		Description: tx.GetDescription(),
+		Date:        tx.GetDate(),
 	}
 }
 
-func NewTransactionResponses(txs []domain.Transaction) []TransactionResponse {
+func NewTransactionResponses(txs []*ledgerv1.Transaction) []TransactionResponse {
 	resp := make([]TransactionResponse, 0, len(txs))
 	for _, tx := range txs {
 		resp = append(resp, NewTransactionResponse(tx))
@@ -83,21 +70,11 @@ func NewTransactionResponses(txs []domain.Transaction) []TransactionResponse {
 	return resp
 }
 
-func (r CreateBudgetRequest) ToBudget() domain.Budget {
-	return domain.Budget{
-		Category: r.Category,
-		Limit:    r.Limit,
-	}
+func NewBudgetResponse(b *ledgerv1.Budget) BudgetResponse {
+	return BudgetResponse{Category: b.GetCategory(), Limit: b.GetLimit()}
 }
 
-func NewBudgetResponse(b domain.Budget) BudgetResponse {
-	return BudgetResponse{
-		Category: b.Category,
-		Limit:    b.Limit,
-	}
-}
-
-func NewBudgetResponses(bs []domain.Budget) []BudgetResponse {
+func NewBudgetResponses(bs []*ledgerv1.Budget) []BudgetResponse {
 	resp := make([]BudgetResponse, 0, len(bs))
 	for _, b := range bs {
 		resp = append(resp, NewBudgetResponse(b))
@@ -105,15 +82,15 @@ func NewBudgetResponses(bs []domain.Budget) []BudgetResponse {
 	return resp
 }
 
-func NewReportSummaryResponse(s domain.ReportSummary) ReportSummaryResponse {
+func NewReportSummaryResponse(s *ledgerv1.ReportSummaryResponse) ReportSummaryResponse {
 	resp := ReportSummaryResponse{
-		From:       s.From,
-		To:         s.To,
-		Total:      s.Total,
-		Categories: make([]CategoryTotalResponse, 0, len(s.Categories)),
+		From:       s.GetFrom(),
+		To:         s.GetTo(),
+		Total:      s.GetTotal(),
+		Categories: make([]CategoryTotalResponse, 0, len(s.GetCategories())),
 	}
-	for _, c := range s.Categories {
-		resp.Categories = append(resp.Categories, CategoryTotalResponse{Category: c.Category, Total: c.Total})
+	for _, c := range s.GetCategories() {
+		resp.Categories = append(resp.Categories, CategoryTotalResponse{Category: c.GetCategory(), Total: c.GetTotal()})
 	}
 	return resp
 }

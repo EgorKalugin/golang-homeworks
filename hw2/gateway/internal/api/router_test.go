@@ -1,73 +1,54 @@
 package api
 
 import (
-	"ledger/app"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func do(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if ct := rec.Header().Get("Content-Type"); ct != contentTypeJSON {
-		t.Errorf("%s %s: Content-Type = %q, want %q", method, path, ct, contentTypeJSON)
-	}
-	return rec
-}
-
 func TestPing(t *testing.T) {
-	h := NewRouter(NewHandlers(app.NewInMemory()))
+	h := NewRouter(NewHandlers(nil))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ping", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "pong", rec.Body.String())
+	assert.Equal(t, "text/plain; charset=utf-8", rec.Header().Get("Content-Type"))
+}
 
-	if rec.Code != http.StatusOK || rec.Body.String() != "pong" {
-		t.Fatalf("GET /ping returned %d %q, want 200 pong", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
-		t.Errorf("GET /ping Content-Type = %q, want text/plain; charset=utf-8", got)
+func TestRouting(t *testing.T) {
+	h := NewRouter(NewHandlers(nil))
+	for _, test := range []struct {
+		method, path string
+		code         int
+		want         string
+	}{
+		{http.MethodDelete, "/api/transactions", http.StatusMethodNotAllowed, "method not allowed"},
+		{http.MethodGet, bulkPath, http.StatusMethodNotAllowed, "method not allowed"},
+		{http.MethodPut, "/api/budgets", http.StatusMethodNotAllowed, "method not allowed"},
+		{http.MethodPost, "/api/reports/summary", http.StatusMethodNotAllowed, "method not allowed"},
+		{http.MethodGet, "/api/unknown", http.StatusNotFound, "not found"},
+		{http.MethodGet, "/health", http.StatusNotFound, "not found"},
+	} {
+		rec := send(t, h, test.method, test.path, "")
+		assert.Equal(t, test.code, rec.Code)
+		assert.Equal(t, test.want, decode[ErrorResponse](t, rec).Error)
 	}
 }
 
-func TestAPI(t *testing.T) {
-	h := NewRouter(NewHandlers(app.NewInMemory()))
-
-	steps := []struct {
-		name       string
-		method     string
-		path       string
-		body       string
-		wantStatus int
-		wantBody   string
-	}{
-		{"empty transactions", "GET", "/api/transactions", "", 200, "[]"},
-		{"empty budgets", "GET", "/api/budgets", "", 200, "[]"},
-		{"invalid budget", "POST", "/api/budgets", `{"category":"еда","limit":0}`, 400, `{"error":"limit must be positive, got 0"}`},
-		{"create budget", "POST", "/api/budgets", `{"category":"еда","limit":500}`, 201, `{"category":"еда","limit":500}`},
-		{"list budgets", "GET", "/api/budgets", "", 200, `[{"category":"еда","limit":500}]`},
-		{"bad json", "POST", "/api/transactions", `{`, 400, ""},
-		{"bad date", "POST", "/api/transactions", `{"amount":1,"category":"еда","date":"10.09.2025"}`, 400, ""},
-		{"invalid amount", "POST", "/api/transactions", `{"amount":-1,"category":"еда","date":"2025-09-10"}`, 400, `{"error":"amount must be positive, got -1"}`},
-		{"missing date", "POST", "/api/transactions", `{"amount":1,"category":"еда"}`, 400, `{"error":"date must be set"}`},
-		{"create tx", "POST", "/api/transactions", `{"amount":450,"category":"еда","description":"ланч","date":"2025-09-10"}`, 201,
-			`{"id":1,"amount":450,"category":"еда","description":"ланч","date":"2025-09-10"}`},
-		{"budget exceeded", "POST", "/api/transactions", `{"amount":100,"category":"еда","date":"2025-09-11"}`, 409, `{"error":"budget exceeded"}`},
-		{"list tx", "GET", "/api/transactions", "", 200,
-			`[{"id":1,"amount":450,"category":"еда","description":"ланч","date":"2025-09-10"}]`},
-		{"method not allowed", "DELETE", "/api/transactions", "", 405, `{"error":"method not allowed"}`},
-		{"not found", "GET", "/api/unknown", "", 404, `{"error":"not found"}`},
-	}
-
-	for _, s := range steps {
-		rec := do(t, h, s.method, s.path, s.body)
-		if rec.Code != s.wantStatus {
-			t.Fatalf("%s: status = %d, want %d (body %s)", s.name, rec.Code, s.wantStatus, rec.Body)
-		}
-		if s.wantBody != "" && strings.TrimSpace(rec.Body.String()) != s.wantBody {
-			t.Fatalf("%s: body = %s, want %s", s.name, rec.Body, s.wantBody)
-		}
+func TestInvalidHTTPInputs(t *testing.T) {
+	h := NewRouter(NewHandlers(nil))
+	for _, test := range []struct{ method, path, body, want string }{
+		{http.MethodPost, "/api/budgets", `{"limit":"wrong"}`, "invalid JSON body"},
+		{http.MethodPost, "/api/transactions", "{", "invalid JSON body"},
+		{http.MethodGet, "/api/reports/summary?to=2025-09-30", "", `"from" is required`},
+		{http.MethodGet, "/api/reports/summary?from=2025-09-01", "", `"to" is required`},
+		{http.MethodGet, "/api/reports/summary?from=0000-01-01&to=2025-09-30", "", "YYYY-MM-DD"},
+	} {
+		rec := send(t, h, test.method, test.path, test.body)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, decode[ErrorResponse](t, rec).Error, test.want)
 	}
 }
