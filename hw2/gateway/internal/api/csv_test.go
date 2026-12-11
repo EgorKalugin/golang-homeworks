@@ -69,6 +69,8 @@ func TestCSVImportInvalidRequest(t *testing.T) {
 	}{
 		{"wrong media type", "application/json", "[]", http.StatusUnsupportedMediaType, "text/csv"},
 		{"wrong header", "text/csv", "amount,date\n1,2025-09-10", http.StatusBadRequest, "invalid CSV header"},
+		{"unclosed quote", "text/csv", "amount,category,description,date\n1,еда,,2025-09-10\n2,еда,\"open\n3,еда,,2025-09-10",
+			http.StatusBadRequest, "line 3"},
 		{"oversized body", "text/csv", strings.Repeat("x", maxRequestBytes+1), http.StatusRequestEntityTooLarge, "1 MiB"},
 		{"too many rows", "text/csv", "amount,category,description,date\n" + strings.Repeat("1,еда,,2025-09-10\n", maxImportItems+1),
 			http.StatusBadRequest, "at most 1000"},

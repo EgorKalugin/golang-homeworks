@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -32,6 +33,11 @@ func main() {
 }
 
 func run(ctx context.Context, budgetsFile string) error {
+	secret := []byte(os.Getenv("JWT_SECRET"))
+	if len(secret) < 32 {
+		return errors.New("JWT_SECRET must be at least 32 bytes")
+	}
+
 	svc, closeFn, err := app.New(ctx)
 	if err != nil {
 		return fmt.Errorf("initialize service: %w", err)
@@ -65,7 +71,7 @@ func run(ctx context.Context, budgetsFile string) error {
 	}
 	defer listener.Close()
 
-	server := grpc.NewServer(grpc.UnaryInterceptor(rpc.RequireOwner))
+	server := grpc.NewServer(grpc.UnaryInterceptor(rpc.RequireOwner(secret)))
 	ledgerv1.RegisterLedgerServiceServer(server, rpc.NewServer(svc))
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus(ledgerv1.LedgerService_ServiceDesc.ServiceName, healthpb.HealthCheckResponse_SERVING)

@@ -26,7 +26,10 @@ func Open(t *testing.T) *sql.DB {
 	ctx := context.Background()
 	conn, err := db.Open(ctx, DSN())
 	if err != nil {
-		t.Skipf("test database unavailable: %v (set TEST_DATABASE_URL and apply migrations to it)", err)
+		if os.Getenv("TEST_DATABASE_URL") != "" {
+			t.Fatalf("configured test database unavailable: %v", err)
+		}
+		t.Skip("set TEST_DATABASE_URL to run PostgreSQL integration tests")
 	}
 	lock, err := conn.Conn(ctx)
 	if err != nil {
@@ -48,7 +51,7 @@ func Open(t *testing.T) *sql.DB {
 
 func Truncate(t *testing.T, conn *sql.DB) {
 	t.Helper()
-	if _, err := conn.ExecContext(context.Background(), `TRUNCATE budgets, expenses RESTART IDENTITY`); err != nil {
+	if _, err := conn.ExecContext(context.Background(), `TRUNCATE budgets, expenses, ledger_report_versions RESTART IDENTITY`); err != nil {
 		t.Fatalf("testdb: truncate: %v", err)
 	}
 }

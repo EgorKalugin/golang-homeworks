@@ -20,6 +20,7 @@ x-migrate: &migrate
 services:
   db:
     image: postgres:19-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -48,6 +49,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -76,6 +78,7 @@ services:
       DATABASE_URL: ${LEDGER_DATABASE_URL:-sslmode=disable}
       LEDGER_HOST: 0.0.0.0
       LEDGER_PORT: ${LEDGER_PORT:-50051}
+      JWT_SECRET: ${JWT_SECRET:?Set a random JWT_SECRET in .env}
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
       REDIS_DB: ${REDIS_DB:-0}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}

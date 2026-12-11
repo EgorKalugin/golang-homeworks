@@ -49,7 +49,7 @@ Compose читает `.env` в корне. Значения из окружен�
 
 | Переменная | Назначение |
 |---|---|
-| `JWT_SECRET`, `JWT_TTL` | Общий секрет Auth и Gateway, минимум 32 байта. Срок токена по умолчанию — 1 час. |
+| `JWT_SECRET`, `JWT_TTL` | Общий секрет Auth, Gateway и Ledger, минимум 32 байта. Срок токена по умолчанию — 1 час. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Настройки PostgreSQL в Compose, по умолчанию `postgres`, `postgres`, `cashcraft`, `5432`. |
 | `DATABASE_URL` | DSN для запуска Auth, Ledger и Goose на хосте. |
 | `LEDGER_DATABASE_URL` | DSN для Auth, Ledger и миграций в контейнерах. Пустое значение использует PostgreSQL из Compose. |
@@ -69,6 +69,8 @@ make cover
 `make cover` запускает тесты с `-race` и собирает `hw2/cover.out`. Для
 интеграционных тестов подготовьте отдельную [тестовую базу и Redis](hw2/ledger/README.md#tests).
 Отдельные отчёты по модулям сохраняются в `hw2/{auth,ledger,gateway}/cover.out`.
+Сводный профиль можно прочитать из корня репозитория командой
+`go tool cover -func=hw2/cover.out`.
 
 `make build` собирает три сервиса в `bin/`. Для регенерации контрактов
 установите `protoc`, `protoc-gen-go` и `protoc-gen-go-grpc` и вызовите

@@ -41,7 +41,10 @@ func newTestService(t *testing.T) (service.Service, *cache.Cache, *sql.DB) {
 	ctx := context.Background()
 
 	conn := testdb.Open(t)
-	kv, _ := cache.Open(ctx, cfg.Redis)
+	kv, err := cache.Open(ctx, cfg.Redis)
+	if err != nil && os.Getenv("REDIS_ADDR") != "" {
+		t.Fatalf("configured test Redis unavailable: %v", err)
+	}
 	dropCache(t, kv)
 
 	svc, closeFn, err := NewWithConfig(ctx, cfg)
@@ -135,6 +138,15 @@ func TestReportCacheRefreshesAndIsolatesUsers(t *testing.T) {
 	other := domain.WithUserID(t.Context(), 43)
 	day := func(d int) time.Time { return time.Date(2025, 9, d, 0, 0, 0, 0, time.UTC) }
 
+	empty, err := svc.ReportSummary(other, day(1), day(10))
+	require.NoError(t, err)
+	require.Empty(t, empty.Categories)
+	var emptyTotals []domain.CategoryTotal
+	found, err := kv.GetJSON(other, cached.ReportKeyPrefix+"43:initial:2025-09-01:2025-09-10", &emptyTotals)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Empty(t, emptyTotals)
+
 	require.NoError(t, svc.SetBudget(first, domain.Budget{Category: "food", Limit: 200}))
 	require.NoError(t, svc.SetBudget(first, domain.Budget{Category: "books", Limit: 500}))
 	for _, tx := range []domain.Transaction{
@@ -161,7 +173,7 @@ func TestReportCacheRefreshesAndIsolatesUsers(t *testing.T) {
 	require.NoError(t, err)
 	key := fmt.Sprintf("%s42:%s:2025-09-01:2025-09-10", cached.ReportKeyPrefix, version)
 	var cachedTotals []domain.CategoryTotal
-	found, err := kv.GetJSON(first, key, &cachedTotals)
+	found, err = kv.GetJSON(first, key, &cachedTotals)
 	require.NoError(t, err)
 	assert.True(t, found)
 	assert.Equal(t, want.Categories, cachedTotals)
@@ -172,6 +184,11 @@ func TestReportCacheRefreshesAndIsolatesUsers(t *testing.T) {
 	got, err = svc.ReportSummary(other, day(1), day(10))
 	require.NoError(t, err)
 	assert.Empty(t, got.Categories)
+	require.NoError(t, svc.SetBudget(other, domain.Budget{Category: "food", Limit: 5}))
+	got, err = svc.ReportSummary(other, day(1), day(10))
+	require.NoError(t, err)
+	require.Len(t, got.Categories, 1)
+	assert.Equal(t, 5, *got.Categories[0].BudgetLimit)
 
 	_, err = svc.AddTransaction(first, domain.Transaction{Amount: 1, Category: "food", Date: day(5)})
 	require.NoError(t, err)

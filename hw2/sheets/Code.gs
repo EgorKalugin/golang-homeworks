@@ -271,7 +271,7 @@ function requestCashCraft_(host, path, method, payload, token) {
   try {
     body = JSON.parse(response.getContentText());
   } catch (_error) {
-    throw cashCraftHttpError_('API вернул неожиданный ответ (HTTP ' + status + ').', status < 300 || status >= 500);
+    throw cashCraftHttpError_('API вернул неожиданный ответ (HTTP ' + status + ').', status < 400 || status >= 500);
   }
   if (status === 401 && token) {
     throw new Error('Войдите снова через CashCraft → Подключить API.');

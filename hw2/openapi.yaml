@@ -5,6 +5,8 @@ info:
   description: |
     Учёт личных расходов. Суммы задаются целыми числами в одной выбранной единице
     (например, в копейках). Все операции Ledger относятся к владельцу JWT.
+    JSON-клиенты используют Content-Type application/json. Gateway проверяет
+    сам JSON независимо от значения заголовка.
 servers:
   - url: http://localhost:8080
 security:
@@ -220,6 +222,8 @@ paths:
         CSV в UTF-8, разделитель — запятая, первая строка — заголовок
         `amount,category,description,date`. Допускается BOM, до 1000 записей
         после заголовка и до 1 МиБ на запрос. Поле description может быть пустым.
+        При ошибке в кавычках Gateway возвращает 400 с номером строки и
+        прекращает импорт до записи транзакций.
       parameters:
         - $ref: '#/components/parameters/Workers'
       requestBody:

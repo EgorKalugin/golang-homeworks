@@ -18,6 +18,7 @@ const triggers = [];
 const alerts = [];
 const calls = [];
 let interruptNextWrite = false;
+let redirectNextWrite = false;
 
 class Range {
   constructor(sheet, row, column, rows = 1, columns = 1) {
@@ -142,6 +143,11 @@ function fetchFromGateway(url, options) {
   });
   assert.equal(result.status, 0, String(result.stderr));
   const {status, text} = JSON.parse(result.stdout);
+  if (redirectNextWrite && target.pathname === '/api/transactions') {
+    redirectNextWrite = false;
+    assert.equal(status, 201);
+    return {getResponseCode: () => 303, getContentText: () => '<html>Redirecting</html>'};
+  }
   return {getResponseCode: () => status, getContentText: () => text};
 }
 
@@ -230,6 +236,14 @@ assert.match(transactions.read(4, 6), /Проверьте результат п�
 const callsAfterInterruption = calls.length;
 check(transactions, 4, 5);
 assert.equal(calls.length, callsAfterInterruption);
+
+transactions.getRange(5, 1, 1, 4).setValues([[10, 'Продукты', 'Ответ через прокси', '2025-09-13']]);
+redirectNextWrite = true;
+check(transactions, 5, 5);
+assert.match(transactions.read(5, 6), /Проверьте результат перед повтором.*HTTP 303/);
+const callsAfterRedirect = calls.length;
+check(transactions, 5, 5);
+assert.equal(calls.length, callsAfterRedirect);
 
 report.getRange('B1:B2').setValues([['2025-09-12'], ['2025-09-12']]);
 context.refreshCashCraftReport();

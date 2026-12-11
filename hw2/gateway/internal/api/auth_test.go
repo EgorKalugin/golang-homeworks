@@ -50,7 +50,7 @@ func TestProtectedRouteAuthenticatesAndScopesRequests(t *testing.T) {
 	badAudience := claims
 	badAudience.Audience = jwt.ClaimStrings{"another-service"}
 
-	client := &ownerCapturingLedger{}
+	client := &authCapturingLedger{}
 	router := NewRouter(NewHandlers(client), nil, secret, DefaultRequestTimeout)
 	for _, tc := range []struct {
 		name, authorization string
@@ -67,7 +67,7 @@ func TestProtectedRouteAuthenticatesAndScopesRequests(t *testing.T) {
 		{name: "authorized", authorization: "bearer " + sign(jwt.SigningMethodHS256, claims, secret), want: 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client.owner = nil
+			client.authorization = nil
 			request := httptest.NewRequest(http.MethodGet, "/api/transactions", nil)
 			request.Header.Set("X-User-Id", "7")
 			if tc.authorization != "" {
@@ -77,23 +77,23 @@ func TestProtectedRouteAuthenticatesAndScopesRequests(t *testing.T) {
 			router.ServeHTTP(response, request)
 			require.Equal(t, tc.want, response.Code)
 			if tc.want == http.StatusOK {
-				require.Equal(t, []string{"42"}, client.owner)
+				require.Equal(t, []string{"Bearer " + strings.Fields(tc.authorization)[1]}, client.authorization)
 			} else {
-				require.Empty(t, client.owner)
+				require.Empty(t, client.authorization)
 				require.Equal(t, "Bearer", response.Header().Get("WWW-Authenticate"))
 			}
 		})
 	}
 }
 
-type ownerCapturingLedger struct {
+type authCapturingLedger struct {
 	ledgerv1.LedgerServiceClient
-	owner []string
+	authorization []string
 }
 
-func (l *ownerCapturingLedger) ListTransactions(ctx context.Context, _ *emptypb.Empty, _ ...grpc.CallOption) (*ledgerv1.ListTransactionsResponse, error) {
+func (l *authCapturingLedger) ListTransactions(ctx context.Context, _ *emptypb.Empty, _ ...grpc.CallOption) (*ledgerv1.ListTransactionsResponse, error) {
 	md, _ := metadata.FromOutgoingContext(ctx)
-	l.owner = md.Get("x-user-id")
+	l.authorization = md.Get("authorization")
 	return &ledgerv1.ListTransactionsResponse{}, nil
 }
 

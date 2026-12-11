@@ -1,7 +1,8 @@
 # Ledger
 
 Ledger serves authenticated Gateway requests over gRPC and stores each user's
-budgets and transactions in PostgreSQL. Gateway forwards the verified account ID.
+budgets and transactions in PostgreSQL. Gateway forwards the bearer token and
+Ledger verifies it before using the subject as the account ID.
 Keep the gRPC address private. For the full deployment see the
 [repository README](../../README.md).
 
@@ -41,6 +42,7 @@ go -C hw2/ledger run .
 |---|---|---|
 | `LEDGER_HOST` | `127.0.0.1` | Private gRPC bind address |
 | `LEDGER_PORT` | `50051` | gRPC port |
+| `JWT_SECRET` | Required | Same signing secret as Auth and Gateway, at least 32 bytes |
 | `DATABASE_URL` | — | PostgreSQL DSN, takes priority over `DB_*` |
 | `DB_HOST`, `DB_PORT` | `localhost`, `5432` | PostgreSQL address when `DATABASE_URL` is empty |
 | `DB_USER`, `DB_PASS`, `DB_NAME` | `postgres`, `postgres`, `cashapp` | Local credentials and database when `DATABASE_URL` is empty |
@@ -64,13 +66,15 @@ legacy owner during startup.
 ## Tests
 
 Use a **separate database** for integration tests because the test suite
-truncates the budgets and expenses tables. PostgreSQL tests skip when
-`TEST_DATABASE_URL` is unreachable. The Redis test also needs `REDIS_ADDR` and
-uses `TEST_REDIS_DB`, which defaults to `15`.
+truncates the budgets, expenses, and report versions tables. Set
+`TEST_DATABASE_URL` explicitly to fail if the database is unavailable.
+For Redis coverage, set `REDIS_ADDR` to a test Redis instance. The tests use
+`TEST_REDIS_DB`, which defaults to `15`, and delete report cache keys in that database.
 
 ```sh
 createdb -h localhost -U postgres cashapp_test
 export TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp_test?sslmode=disable'
+export REDIS_ADDR=127.0.0.1:6379
 goose -dir hw2/ledger/migrations postgres "$TEST_DATABASE_URL" up
-go -C hw2/ledger test -race -coverprofile=cover.out ./...
+make cover
 ```

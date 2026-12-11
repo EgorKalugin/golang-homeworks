@@ -93,8 +93,8 @@ func requireJWT(secret []byte, next http.Handler) http.Handler {
 			writeUnauthorized(w)
 			return
 		}
-		// Build metadata from verified claims. Client-supplied HTTP headers never set the owner.
-		ctx := metadata.AppendToOutgoingContext(r.Context(), "x-user-id", strconv.FormatInt(userID, 10))
+		// Ledger verifies the same token before using its subject as the owner.
+		ctx := metadata.AppendToOutgoingContext(r.Context(), "authorization", "Bearer "+parts[1])
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

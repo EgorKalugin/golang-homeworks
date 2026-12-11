@@ -54,9 +54,11 @@ func (h *Handlers) ImportCSV(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var parseError *csv.ParseError
-		if err != nil && !errors.As(err, &parseError) {
-			writeInputError(w, err)
-			return
+		if err != nil {
+			if !errors.As(err, &parseError) || !errors.Is(err, csv.ErrFieldCount) {
+				writeInputError(w, fmt.Errorf("invalid CSV: %w", err))
+				return
+			}
 		}
 		if count == maxImportItems {
 			writeImportTooManyItems(w)

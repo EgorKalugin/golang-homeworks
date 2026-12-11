@@ -15,6 +15,7 @@ const (
 	reportTTL       = 30 * time.Second
 	cacheTimeout    = 200 * time.Millisecond
 	dateLayout      = "2006-01-02"
+	initialVersion  = "initial"
 )
 
 type ReportSource interface {
@@ -40,7 +41,7 @@ func (r *ReportRepository) TotalsByCategory(ctx context.Context, from, to time.T
 		return r.source.TotalsByCategory(ctx, from, to)
 	}
 	if version == "" {
-		return r.source.TotalsByCategory(ctx, from, to)
+		version = initialVersion
 	}
 
 	key := fmt.Sprintf("%s%d:%s:%s:%s", ReportKeyPrefix, domain.UserID(ctx), version, from.Format(dateLayout), to.Format(dateLayout))
@@ -56,9 +57,15 @@ func (r *ReportRepository) TotalsByCategory(ctx context.Context, from, to time.T
 	}
 	log.Printf("report cache miss: %s", key)
 
-	totals, err = r.source.TotalsByCategory(ctx, from, to)
-	if err != nil {
-		return nil, err
+	if version == initialVersion {
+		// Every data write creates a version. This snapshot was empty when
+		// we read it, even if a concurrent first write has since committed.
+		totals = []domain.CategoryTotal{}
+	} else {
+		totals, err = r.source.TotalsByCategory(ctx, from, to)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cacheCtx, cancel = context.WithTimeout(ctx, cacheTimeout)
 	defer cancel()
