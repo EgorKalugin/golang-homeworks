@@ -14,13 +14,13 @@ import (
 
 type BudgetRepository struct {
 	mu      sync.RWMutex
-	budgets map[string]int
+	budgets map[int64]map[string]int
 }
 
 var _ domain.BudgetRepository = (*BudgetRepository)(nil)
 
 func NewBudgetRepository() *BudgetRepository {
-	return &BudgetRepository{budgets: map[string]int{}}
+	return &BudgetRepository{budgets: make(map[int64]map[string]int)}
 }
 
 func (r *BudgetRepository) Upsert(ctx context.Context, budgets ...domain.Budget) error {
@@ -29,8 +29,12 @@ func (r *BudgetRepository) Upsert(ctx context.Context, budgets ...domain.Budget)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	owner := domain.UserID(ctx)
+	if r.budgets[owner] == nil {
+		r.budgets[owner] = make(map[string]int)
+	}
 	for _, b := range budgets {
-		r.budgets[b.Category] = b.Limit
+		r.budgets[owner][b.Category] = b.Limit
 	}
 	return nil
 }
@@ -41,7 +45,7 @@ func (r *BudgetRepository) GetByCategory(ctx context.Context, category string) (
 	if err := ctx.Err(); err != nil {
 		return domain.Budget{}, err
 	}
-	limit, ok := r.budgets[category]
+	limit, ok := r.budgets[domain.UserID(ctx)][category]
 	if !ok {
 		return domain.Budget{}, domain.ErrBudgetNotFound
 	}
@@ -54,8 +58,9 @@ func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	list := make([]domain.Budget, 0, len(r.budgets))
-	for c, l := range r.budgets {
+	budgets := r.budgets[domain.UserID(ctx)]
+	list := make([]domain.Budget, 0, len(budgets))
+	for c, l := range budgets {
 		list = append(list, domain.Budget{Category: c, Limit: l})
 	}
 	slices.SortFunc(list, func(a, b domain.Budget) int { return cmp.Compare(a.Category, b.Category) })
@@ -64,14 +69,14 @@ func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
 
 type ExpenseRepository struct {
 	mu     sync.RWMutex
-	txs    []domain.Transaction
+	txs    map[int64][]domain.Transaction
 	nextID int
 }
 
 var _ domain.ExpenseRepository = (*ExpenseRepository)(nil)
 
 func NewExpenseRepository() *ExpenseRepository {
-	return &ExpenseRepository{nextID: 1}
+	return &ExpenseRepository{nextID: 1, txs: make(map[int64][]domain.Transaction)}
 }
 
 func (r *ExpenseRepository) Add(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
@@ -82,7 +87,8 @@ func (r *ExpenseRepository) Add(ctx context.Context, tx domain.Transaction) (dom
 	}
 	tx.ID = r.nextID
 	r.nextID++
-	r.txs = append(r.txs, tx)
+	owner := domain.UserID(ctx)
+	r.txs[owner] = append(r.txs[owner], tx)
 	return tx, nil
 }
 
@@ -92,7 +98,7 @@ func (r *ExpenseRepository) List(ctx context.Context) ([]domain.Transaction, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	list := slices.Clone(r.txs)
+	list := slices.Clone(r.txs[domain.UserID(ctx)])
 	if list == nil {
 		list = []domain.Transaction{}
 	}
@@ -109,7 +115,7 @@ func (r *ExpenseRepository) SumByCategory(ctx context.Context, category string) 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	sum := 0
-	for _, tx := range r.txs {
+	for _, tx := range r.txs[domain.UserID(ctx)] {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
@@ -142,7 +148,7 @@ func (r *ExpenseRepository) reportAmounts(ctx context.Context, from, to time.Tim
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	amounts := make(map[string][]int)
-	for _, tx := range r.txs {
+	for _, tx := range r.txs[domain.UserID(ctx)] {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

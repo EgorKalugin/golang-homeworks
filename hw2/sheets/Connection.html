@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    body { font: 14px system-ui, sans-serif; color: #17212b; margin: 20px; }
+    form { display: grid; gap: 12px; }
+    label { display: grid; gap: 4px; }
+    input { font: inherit; padding: 6px; border: 1px solid #6b7280; border-radius: 4px; }
+    label.choice { display: flex; align-items: center; }
+    button { font: inherit; width: fit-content; color: white; background: #164e63;
+      padding: 8px 14px; border: 0; border-radius: 4px; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    p { margin: 0; font-size: 13px; }
+    [role="alert"] { color: #a22625; }
+  </style>
+</head>
+<body>
+  <form>
+    <label>Адрес API
+      <input id="host" type="url" required placeholder="https://api.example.com" autocomplete="url">
+    </label>
+    <label>Email
+      <input id="email" type="email" required autocomplete="username">
+    </label>
+    <label>Пароль
+      <input id="password" type="password" required autocomplete="current-password">
+    </label>
+    <label class="choice">
+      <input id="register" type="checkbox"> Создать аккаунт
+    </label>
+    <p>Подключайте API в личной копии таблицы.</p>
+    <button type="submit">Подключить</button>
+    <p role="alert"></p>
+  </form>
+  <script>
+    const button = document.querySelector('button');
+    const message = document.querySelector('[role="alert"]');
+    const register = document.getElementById('register');
+    const password = document.getElementById('password');
+    register.addEventListener('change', () => {
+      password.autocomplete = register.checked ? 'new-password' : 'current-password';
+    });
+    document.querySelector('form').addEventListener('submit', event => {
+      event.preventDefault();
+      message.textContent = '';
+      button.disabled = true;
+      google.script.run
+        .withSuccessHandler(() => {
+          password.value = '';
+          google.script.host.close();
+        })
+        .withFailureHandler(error => {
+          message.textContent = error.message;
+          button.disabled = false;
+        })
+        .connectCashCraft({
+          host: document.getElementById('host').value,
+          email: document.getElementById('email').value,
+          password: password.value,
+          register: register.checked,
+        });
+    });
+  </script>
+</body>
+</html>

@@ -10,8 +10,8 @@ import (
 )
 
 const upsertBudgetSQL = `
-	INSERT INTO budgets (category, limit_amount) VALUES ($1, $2)
-	ON CONFLICT (category) DO UPDATE SET limit_amount = EXCLUDED.limit_amount`
+	INSERT INTO budgets (user_id, category, limit_amount) VALUES ($1, $2, $3)
+	ON CONFLICT (user_id, category) DO UPDATE SET limit_amount = EXCLUDED.limit_amount`
 
 type BudgetRepository struct {
 	db *sql.DB
@@ -24,11 +24,9 @@ func NewBudgetRepository(db *sql.DB) *BudgetRepository {
 }
 
 func (r *BudgetRepository) Upsert(ctx context.Context, budgets ...domain.Budget) error {
-	if len(budgets) == 1 {
-		if _, err := r.db.ExecContext(ctx, upsertBudgetSQL, budgets[0].Category, budgets[0].Limit); err != nil {
-			return fmt.Errorf("upsert budget: %w", err)
-		}
-		return nil
+	executor := store(ctx, r.db)
+	if len(budgets) <= 1 || executor != r.db {
+		return upsertBudgets(ctx, executor, budgets)
 	}
 
 	dbTx, err := r.db.BeginTx(ctx, nil)
@@ -36,10 +34,8 @@ func (r *BudgetRepository) Upsert(ctx context.Context, budgets ...domain.Budget)
 		return fmt.Errorf("upsert budgets: %w", err)
 	}
 	defer dbTx.Rollback()
-	for _, b := range budgets {
-		if _, err := dbTx.ExecContext(ctx, upsertBudgetSQL, b.Category, b.Limit); err != nil {
-			return fmt.Errorf("upsert budgets: %w", err)
-		}
+	if err := upsertBudgets(ctx, dbTx, budgets); err != nil {
+		return err
 	}
 	if err := dbTx.Commit(); err != nil {
 		return fmt.Errorf("upsert budgets: %w", err)
@@ -47,10 +43,20 @@ func (r *BudgetRepository) Upsert(ctx context.Context, budgets ...domain.Budget)
 	return nil
 }
 
+func upsertBudgets(ctx context.Context, executor sqlStore, budgets []domain.Budget) error {
+	owner := domain.UserID(ctx)
+	for _, b := range budgets {
+		if _, err := executor.ExecContext(ctx, upsertBudgetSQL, owner, b.Category, b.Limit); err != nil {
+			return fmt.Errorf("upsert budgets: %w", err)
+		}
+	}
+	return nil
+}
+
 func (r *BudgetRepository) GetByCategory(ctx context.Context, category string) (domain.Budget, error) {
 	b := domain.Budget{Category: category}
-	err := r.db.QueryRowContext(ctx,
-		`SELECT limit_amount::bigint FROM budgets WHERE category = $1`, category).Scan(&b.Limit)
+	err := store(ctx, r.db).QueryRowContext(ctx,
+		`SELECT limit_amount::bigint FROM budgets WHERE user_id = $1 AND category = $2`, domain.UserID(ctx), category).Scan(&b.Limit)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return domain.Budget{}, domain.ErrBudgetNotFound
@@ -61,7 +67,8 @@ func (r *BudgetRepository) GetByCategory(ctx context.Context, category string) (
 }
 
 func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT category, limit_amount::bigint FROM budgets ORDER BY category`)
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT category, limit_amount::bigint FROM budgets WHERE user_id = $1 ORDER BY category`, domain.UserID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list budgets: %w", err)
 	}

@@ -10,7 +10,7 @@ import (
 )
 
 func TestPing(t *testing.T) {
-	h := NewRouter(NewHandlers(nil))
+	h := testRouter(NewHandlers(nil))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ping", nil))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -19,7 +19,7 @@ func TestPing(t *testing.T) {
 }
 
 func TestRouting(t *testing.T) {
-	h := NewRouter(NewHandlers(nil))
+	h := testRouter(NewHandlers(nil))
 	for _, test := range []struct {
 		method, path string
 		code         int
@@ -39,7 +39,7 @@ func TestRouting(t *testing.T) {
 }
 
 func TestInvalidHTTPInputs(t *testing.T) {
-	h := NewRouter(NewHandlers(nil))
+	h := testRouter(NewHandlers(nil))
 	for _, test := range []struct{ method, path, body, want string }{
 		{http.MethodPost, "/api/budgets", `{"limit":"wrong"}`, "invalid JSON body"},
 		{http.MethodPost, "/api/transactions", "{", "invalid JSON body"},

@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -95,4 +96,27 @@ func TestImportTransactionsCancelsConcurrentWorkers(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("import did not stop after cancellation")
 	}
+}
+
+type failingImportRepo struct {
+	domain.ExpenseRepository
+	err error
+}
+
+func (r failingImportRepo) Add(context.Context, domain.Transaction) (domain.Transaction, error) {
+	return domain.Transaction{}, r.err
+}
+
+func TestImportStorageFailureStopsWorkers(t *testing.T) {
+	storageErr := errors.New("private database details")
+	repo := failingImportRepo{ExpenseRepository: memory.NewExpenseRepository(), err: storageErr}
+	svc := service.New(memory.NewBudgetRepository(), repo)
+	summary, err := svc.ImportTransactions(t.Context(), []domain.Transaction{
+		{Amount: 1, Category: "food", Date: time.Now()},
+		{Amount: 1, Category: "transport", Date: time.Now()},
+	}, 2)
+	require.ErrorIs(t, err, storageErr)
+	assert.Zero(t, summary.Accepted)
+	assert.Zero(t, summary.Rejected)
+	assert.Empty(t, summary.Errors)
 }

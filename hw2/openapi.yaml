@@ -1,0 +1,550 @@
+openapi: 3.0.3
+info:
+  title: CashCraft API
+  version: 1.0.0
+  description: |
+    Учёт личных расходов. Суммы задаются целыми числами в одной выбранной единице
+    (например, в копейках). Все операции Ledger относятся к владельцу JWT.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+paths:
+  /ping:
+    get:
+      operationId: ping
+      summary: Проверить доступность Gateway
+      security: []
+      responses:
+        '200':
+          description: Gateway отвечает.
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: pong
+  /api/auth/register:
+    post:
+      operationId: register
+      summary: Создать пользователя и получить токен
+      security: []
+      requestBody:
+        $ref: '#/components/requestBodies/Credentials'
+      responses:
+        '201':
+          $ref: '#/components/responses/Token'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Пользователь с таким адресом уже существует.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+  /api/auth/login:
+    post:
+      operationId: login
+      summary: Получить токен для существующего пользователя
+      security: []
+      requestBody:
+        $ref: '#/components/requestBodies/Credentials'
+      responses:
+        '200':
+          $ref: '#/components/responses/Token'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+  /api/budgets:
+    post:
+      operationId: setBudget
+      summary: Установить или обновить лимит категории
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Budget'
+      responses:
+        '201':
+          description: Сохранённый бюджет.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Budget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+    get:
+      operationId: listBudgets
+      summary: Получить бюджеты пользователя
+      responses:
+        '200':
+          description: Список бюджетов.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Budget'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+  /api/transactions:
+    post:
+      operationId: addTransaction
+      summary: Добавить расход с проверкой бюджета
+      description: Для проверки лимита учитываются все сохранённые расходы пользователя в категории.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransactionInput'
+      responses:
+        '201':
+          description: Сохранённый расход.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transaction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Лимит бюджета был бы превышен. Расход не сохранён.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: budget exceeded
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+    get:
+      operationId: listTransactions
+      summary: Получить расходы пользователя
+      responses:
+        '200':
+          description: Список расходов по убыванию даты и ID.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Transaction'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+  /api/transactions/bulk:
+    post:
+      operationId: importTransactions
+      summary: Импортировать JSON-массив расходов
+      parameters:
+        - $ref: '#/components/parameters/Workers'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 1000
+              items:
+                $ref: '#/components/schemas/TransactionInput'
+      responses:
+        '200':
+          description: Результаты импорта. Индекс ошибки начинается с нуля.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/ImportFailed'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+  /api/transactions/import.csv:
+    post:
+      operationId: importTransactionsCsv
+      summary: Импортировать расходы из CSV
+      description: |
+        CSV в UTF-8, разделитель — запятая, первая строка — заголовок
+        `amount,category,description,date`. Допускается BOM, до 1000 записей
+        после заголовка и до 1 МиБ на запрос. Поле description может быть пустым.
+      parameters:
+        - $ref: '#/components/parameters/Workers'
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema:
+              type: string
+            example: |
+              amount,category,description,date
+              350,еда,"чай, обед",2025-09-10
+      responses:
+        '200':
+          description: Результаты импорта. Индекс ошибки соответствует номеру строки CSV, начиная с 1.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          description: Нужен Content-Type text/csv.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/ImportFailed'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+  /api/transactions/export.csv:
+    get:
+      operationId: exportTransactionsCsv
+      summary: Выгрузить расходы пользователя в CSV
+      description: |
+        Колонки `amount,category,description,date`. Категории и описания, которые таблицы
+        могут интерпретировать как формулы, получают начальный апостроф.
+      responses:
+        '200':
+          description: CSV-файл в UTF-8.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: 'attachment; filename="transactions.csv"'
+          content:
+            text/csv:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+  /api/reports/summary:
+    get:
+      operationId: reportSummary
+      summary: Сформировать сводку расходов за период
+      parameters:
+        - in: query
+          name: from
+          description: Начало периода включительно.
+          required: true
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: to
+          description: Конец периода включительно, не раньше from.
+          required: true
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Сводка расходов и использования бюджетов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+              example:
+                from: '2025-09-01'
+                to: '2025-09-30'
+                total: 350
+                categories:
+                  - category: еда
+                    total: 350
+                    budget_limit: 1000
+                    budget_used_percent: 35
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/Timeout'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Workers:
+      in: query
+      name: workers
+      description: Число воркеров импорта.
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 32
+        default: 4
+  requestBodies:
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Credentials'
+  responses:
+    Token:
+      description: Токен доступа.
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            example: no-store
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Token'
+    BadRequest:
+      description: Параметры запроса или формат тела недопустимы.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Требуется действительный JWT или корректные учётные данные при входе.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: Тело запроса превышает 1 МиБ.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Internal:
+      description: Внутренняя ошибка сервиса.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ImportFailed:
+      description: Внутренняя ошибка импорта. Уже сохранённые расходы остаются в базе.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: Сервис временно недоступен.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Timeout:
+      description: Истёк срок обработки или запрос отменён. Уже сохранённые расходы остаются в базе.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          description: От 8 до 72 байт UTF-8.
+    Token:
+      type: object
+      required: [token, token_type, expires_in]
+      properties:
+        token:
+          type: string
+          description: Подписанный JWT.
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Срок действия в секундах.
+    Category:
+      type: string
+      minLength: 1
+      description: Название категории с хотя бы одним непробельным символом, до 256 байт UTF-8.
+      example: еда
+    Money:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 999999999999
+      example: 350
+    TransactionInput:
+      type: object
+      additionalProperties: false
+      required: [amount, category, date]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Money'
+        category:
+          $ref: '#/components/schemas/Category'
+        description:
+          type: string
+          nullable: true
+          example: обед
+        date:
+          type: string
+          format: date
+          example: '2025-09-10'
+    Transaction:
+      type: object
+      required: [id, amount, category, description, date]
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        amount:
+          $ref: '#/components/schemas/Money'
+        category:
+          $ref: '#/components/schemas/Category'
+        description:
+          type: string
+        date:
+          type: string
+          format: date
+    Budget:
+      type: object
+      additionalProperties: false
+      required: [category, limit]
+      properties:
+        category:
+          $ref: '#/components/schemas/Category'
+        limit:
+          $ref: '#/components/schemas/Money'
+    Report:
+      type: object
+      required: [from, to, total, categories]
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        total:
+          type: integer
+          format: int64
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/CategoryTotal'
+    CategoryTotal:
+      type: object
+      required: [category, total]
+      properties:
+        category:
+          $ref: '#/components/schemas/Category'
+        total:
+          type: integer
+          format: int64
+        budget_limit:
+          $ref: '#/components/schemas/Money'
+        budget_used_percent:
+          type: number
+          format: double
+          description: Расходы за период, делённые на лимит категории и умноженные на 100. Поле присутствует при заданном бюджете.
+    ImportResult:
+      type: object
+      required: [accepted, rejected, errors]
+      properties:
+        accepted:
+          type: integer
+          minimum: 0
+        rejected:
+          type: integer
+          minimum: 0
+        errors:
+          type: array
+          items:
+            type: object
+            required: [index, error]
+            properties:
+              index:
+                type: integer
+                minimum: 0
+              error:
+                type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string

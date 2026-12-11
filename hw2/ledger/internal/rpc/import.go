@@ -13,12 +13,11 @@ import (
 )
 
 func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTransactionsRequest) (*ledgerv1.ImportTransactionsResponse, error) {
-	workers := int(req.GetWorkers())
-	if workers <= 0 || int64(workers) != req.GetWorkers() {
-		return nil, status.Error(codes.InvalidArgument, "workers must be a positive integer")
+	items := req.GetTransactions()
+	if err := domain.ValidateImport(len(items), req.GetWorkers()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	items := req.GetTransactions()
 	txs := make([]domain.Transaction, 0, len(items))
 	indices := make([]int, 0, len(items))
 	var failures []*ledgerv1.TransactionImportError
@@ -35,7 +34,7 @@ func (s *Server) ImportTransactions(ctx context.Context, req *ledgerv1.ImportTra
 		indices = append(indices, index)
 	}
 
-	summary, err := s.service.ImportTransactions(ctx, txs, workers)
+	summary, err := s.service.ImportTransactions(ctx, txs, int(req.GetWorkers()))
 	if err != nil {
 		return nil, rpcError(err)
 	}

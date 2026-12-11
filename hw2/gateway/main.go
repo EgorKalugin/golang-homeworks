@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	authv1 "gateway/auth/v1"
 	"gateway/internal/api"
 	ledgerv1 "gateway/ledger/v1"
 
@@ -39,6 +40,11 @@ func run(ctx context.Context) error {
 		}
 	}
 
+	secret := []byte(os.Getenv("JWT_SECRET"))
+	if len(secret) < 32 {
+		return errors.New("JWT_SECRET must be at least 32 bytes")
+	}
+
 	ledgerAddr := os.Getenv("LEDGER_ADDR")
 	if ledgerAddr == "" {
 		ledgerAddr = "localhost:50051"
@@ -53,26 +59,33 @@ func run(ctx context.Context) error {
 	}
 	defer conn.Close()
 
-	connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	health, err := healthpb.NewHealthClient(conn).Check(connectCtx, &healthpb.HealthCheckRequest{
-		Service: ledgerv1.LedgerService_ServiceDesc.ServiceName,
-	}, grpc.WaitForReady(true))
-	cancel()
-	if err != nil {
+	if err := waitForService(ctx, conn, ledgerv1.LedgerService_ServiceDesc.ServiceName); err != nil {
 		return fmt.Errorf("connect to Ledger at %s: %w", ledgerAddr, err)
 	}
-	if health.GetStatus() != healthpb.HealthCheckResponse_SERVING {
-		return fmt.Errorf("Ledger at %s is %s", ledgerAddr, health.GetStatus())
+
+	authAddr := os.Getenv("AUTH_ADDR")
+	if authAddr == "" {
+		authAddr = "localhost:50052"
 	}
-	log.Printf("gateway: connected to Ledger at %s", ledgerAddr)
+	authConn, err := grpc.NewClient(authAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return fmt.Errorf("create Auth client for %s: %w", authAddr, err)
+	}
+	defer authConn.Close()
+	if err := waitForService(ctx, authConn, authv1.AuthService_ServiceDesc.ServiceName); err != nil {
+		return fmt.Errorf("connect to Auth at %s: %w", authAddr, err)
+	}
+	log.Printf("gateway: connected to Ledger at %s and Auth at %s", ledgerAddr, authAddr)
 
 	port := os.Getenv("GATEWAY_PORT")
 	if port == "" {
 		port = "8080"
 	}
 	server := &http.Server{
-		Addr:    net.JoinHostPort("", port),
-		Handler: api.NewRouterWithTimeout(api.NewHandlers(ledgerv1.NewLedgerServiceClient(conn)), timeout),
+		Addr:              net.JoinHostPort("", port),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		Handler:           api.NewRouter(api.NewHandlers(ledgerv1.NewLedgerServiceClient(conn)), authv1.NewAuthServiceClient(authConn), secret, timeout),
 	}
 
 	stopped := make(chan struct{})
@@ -92,5 +105,20 @@ func run(ctx context.Context) error {
 	}
 	<-stopped
 	log.Println("Gateway service stopped")
+	return nil
+}
+
+func waitForService(ctx context.Context, conn *grpc.ClientConn, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	health, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{
+		Service: name,
+	}, grpc.WaitForReady(true))
+	if err != nil {
+		return err
+	}
+	if health.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		return fmt.Errorf("service status %s", health.GetStatus())
+	}
 	return nil
 }

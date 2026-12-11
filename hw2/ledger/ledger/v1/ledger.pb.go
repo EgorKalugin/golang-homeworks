@@ -411,11 +411,13 @@ func (x *ReportSummaryRequest) GetTo() string {
 }
 
 type CategoryTotal struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Category      string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
-	Total         int64                  `protobuf:"varint,2,opt,name=total,proto3" json:"total,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Category          string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
+	Total             int64                  `protobuf:"varint,2,opt,name=total,proto3" json:"total,omitempty"`
+	BudgetLimit       *int64                 `protobuf:"varint,3,opt,name=budget_limit,json=budgetLimit,proto3,oneof" json:"budget_limit,omitempty"`
+	BudgetUsedPercent *float64               `protobuf:"fixed64,4,opt,name=budget_used_percent,json=budgetUsedPercent,proto3,oneof" json:"budget_used_percent,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CategoryTotal) Reset() {
@@ -458,6 +460,20 @@ func (x *CategoryTotal) GetCategory() string {
 func (x *CategoryTotal) GetTotal() int64 {
 	if x != nil {
 		return x.Total
+	}
+	return 0
+}
+
+func (x *CategoryTotal) GetBudgetLimit() int64 {
+	if x != nil && x.BudgetLimit != nil {
+		return *x.BudgetLimit
+	}
+	return 0
+}
+
+func (x *CategoryTotal) GetBudgetUsedPercent() float64 {
+	if x != nil && x.BudgetUsedPercent != nil {
+		return *x.BudgetUsedPercent
 	}
 	return 0
 }
@@ -722,10 +738,14 @@ const file_ledger_v1_ledger_proto_rawDesc = "" +
 	"\abudgets\x18\x01 \x03(\v2\x11.ledger.v1.BudgetR\abudgets\":\n" +
 	"\x14ReportSummaryRequest\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\tR\x04from\x12\x0e\n" +
-	"\x02to\x18\x02 \x01(\tR\x02to\"A\n" +
+	"\x02to\x18\x02 \x01(\tR\x02to\"\xc7\x01\n" +
 	"\rCategoryTotal\x12\x1a\n" +
 	"\bcategory\x18\x01 \x01(\tR\bcategory\x12\x14\n" +
-	"\x05total\x18\x02 \x01(\x03R\x05total\"\x8b\x01\n" +
+	"\x05total\x18\x02 \x01(\x03R\x05total\x12&\n" +
+	"\fbudget_limit\x18\x03 \x01(\x03H\x00R\vbudgetLimit\x88\x01\x01\x123\n" +
+	"\x13budget_used_percent\x18\x04 \x01(\x01H\x01R\x11budgetUsedPercent\x88\x01\x01B\x0f\n" +
+	"\r_budget_limitB\x16\n" +
+	"\x14_budget_used_percent\"\x8b\x01\n" +
 	"\x15ReportSummaryResponse\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\tR\x04from\x12\x0e\n" +
 	"\x02to\x18\x02 \x01(\tR\x02to\x12\x14\n" +
@@ -809,6 +829,7 @@ func file_ledger_v1_ledger_proto_init() {
 	if File_ledger_v1_ledger_proto != nil {
 		return
 	}
+	file_ledger_v1_ledger_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

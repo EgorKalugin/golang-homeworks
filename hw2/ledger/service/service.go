@@ -1,12 +1,14 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"slices"
 	"time"
 
@@ -34,15 +36,23 @@ type Service interface {
 type ledger struct {
 	budgets  domain.BudgetRepository
 	expenses domain.ExpenseRepository
+	reports  domain.CategoryTotalsReader
+	writer   domain.CategoryWriter
 
 	categories categoryLocks
 }
 
 func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository) Service {
+	return NewWithStorage(budgets, expenses, nil, nil)
+}
+
+func NewWithStorage(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, reports domain.CategoryTotalsReader, writer domain.CategoryWriter) Service {
 	return &ledger{
 		budgets:    budgets,
 		expenses:   expenses,
-		categories: categoryLocks{held: make(map[string]chan struct{})},
+		reports:    reports,
+		writer:     writer,
+		categories: categoryLocks{held: make(map[categoryLockKey]chan struct{})},
 	}
 }
 
@@ -53,15 +63,12 @@ func (s *ledger) SetBudget(ctx context.Context, b domain.Budget) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
-	unlock, err := s.categories.lock(ctx, b.Category)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := s.budgets.Upsert(ctx, b); err != nil {
-		return fmt.Errorf("set budget: %w", err)
-	}
-	return nil
+	return s.withCategories(ctx, []string{b.Category}, func(ctx context.Context) error {
+		if err := s.budgets.Upsert(ctx, b); err != nil {
+			return fmt.Errorf("set budget: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *ledger) LoadBudgets(ctx context.Context, r io.Reader) error {
@@ -84,19 +91,12 @@ func (s *ledger) LoadBudgets(ctx context.Context, r io.Reader) error {
 	for _, b := range loaded {
 		categories = append(categories, b.Category)
 	}
-	// Acquire overlapping sets of categories in the same order.
-	slices.Sort(categories)
-	for _, category := range slices.Compact(categories) {
-		unlock, err := s.categories.lock(ctx, category)
-		if err != nil {
-			return err
+	return s.withCategories(ctx, categories, func(ctx context.Context) error {
+		if err := s.budgets.Upsert(ctx, loaded...); err != nil {
+			return fmt.Errorf("load budgets: %w", err)
 		}
-		defer unlock()
-	}
-	if err := s.budgets.Upsert(ctx, loaded...); err != nil {
-		return fmt.Errorf("load budgets: %w", err)
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *ledger) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
@@ -116,19 +116,39 @@ func (s *ledger) addTransaction(ctx context.Context, tx domain.Transaction) (dom
 		return domain.Transaction{}, err
 	}
 
-	unlock, err := s.categories.lock(ctx, tx.Category)
+	var created domain.Transaction
+	err := s.withCategories(ctx, []string{tx.Category}, func(ctx context.Context) error {
+		if err := s.checkBudget(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		created, err = s.expenses.Add(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("add transaction: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return domain.Transaction{}, err
-	}
-	defer unlock()
-	if err := s.checkBudget(ctx, tx); err != nil {
-		return domain.Transaction{}, err
-	}
-	created, err := s.expenses.Add(ctx, tx)
-	if err != nil {
-		return domain.Transaction{}, fmt.Errorf("add transaction: %w", err)
 	}
 	return created, nil
+}
+
+func (s *ledger) withCategories(ctx context.Context, categories []string, write func(context.Context) error) error {
+	// Acquire overlapping sets of local category locks in the same order.
+	slices.Sort(categories)
+	categories = slices.Compact(categories)
+	for _, category := range categories {
+		unlock, err := s.categories.lock(ctx, categoryLockKey{userID: domain.UserID(ctx), category: category})
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	if s.writer != nil {
+		return s.writer.WithCategories(ctx, categories, write)
+	}
+	return write(ctx)
 }
 
 func (s *ledger) checkBudget(ctx context.Context, tx domain.Transaction) error {
@@ -184,7 +204,7 @@ func (s *ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 		}
 	}()
 
-	totals, err := s.expenses.TotalsByCategory(ctx, from, to)
+	totals, err := s.reportTotals(ctx, from, to)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
 	}
@@ -200,10 +220,42 @@ func (s *ledger) ReportSummary(ctx context.Context, from, to time.Time) (domain.
 		summary.Categories = []domain.CategoryTotal{}
 	}
 	for _, ct := range totals {
+		if (ct.Total > 0 && summary.Total > math.MaxInt-ct.Total) ||
+			(ct.Total < 0 && summary.Total < math.MinInt-ct.Total) {
+			return domain.ReportSummary{}, errors.New("report total exceeds integer range")
+		}
 		summary.Total += ct.Total
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.ReportSummary{}, fmt.Errorf("report summary: %w", err)
 	}
 	return summary, nil
+}
+
+func (s *ledger) reportTotals(ctx context.Context, from, to time.Time) ([]domain.CategoryTotal, error) {
+	if s.reports != nil {
+		return s.reports.TotalsByCategory(ctx, from, to)
+	}
+	totals, err := s.expenses.TotalsByCategory(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
+	budgets, err := s.budgets.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string]int, len(totals))
+	for i, total := range totals {
+		index[total.Category] = i
+	}
+	for _, budget := range budgets {
+		i, exists := index[budget.Category]
+		if !exists {
+			i = len(totals)
+			totals = append(totals, domain.CategoryTotal{Category: budget.Category})
+		}
+		totals[i].SetBudget(budget.Limit)
+	}
+	slices.SortFunc(totals, func(a, b domain.CategoryTotal) int { return cmp.Compare(a.Category, b.Category) })
+	return totals, nil
 }

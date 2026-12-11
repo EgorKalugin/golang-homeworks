@@ -2,6 +2,7 @@ package cached
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
@@ -10,76 +11,58 @@ import (
 )
 
 const (
-	BudgetsKey      = "budgets:all"
-	budgetsTTL      = 30 * time.Second
-	ReportKeyPrefix = "report:summary:"
+	ReportKeyPrefix = "report:summary:v2:"
 	reportTTL       = 30 * time.Second
+	cacheTimeout    = 200 * time.Millisecond
 	dateLayout      = "2006-01-02"
 )
 
-type BudgetRepository struct {
-	domain.BudgetRepository
-	kv *cache.Cache
+type ReportSource interface {
+	domain.CategoryTotalsReader
+	ReportVersion(context.Context) (string, error)
 }
 
-func NewBudgetRepository(next domain.BudgetRepository, kv *cache.Cache) *BudgetRepository {
-	return &BudgetRepository{BudgetRepository: next, kv: kv}
+type ReportRepository struct {
+	source ReportSource
+	kv     *cache.Cache
 }
 
-func (r *BudgetRepository) Upsert(ctx context.Context, budgets ...domain.Budget) error {
-	if err := r.BudgetRepository.Upsert(ctx, budgets...); err != nil {
-		return err
-	}
-	if err := r.kv.Del(ctx, BudgetsKey); err != nil {
-		log.Printf("budgets cache: %v", err)
-	}
-	return nil
+func NewReportRepository(source ReportSource, kv *cache.Cache) *ReportRepository {
+	return &ReportRepository{source: source, kv: kv}
 }
 
-func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
-	var list []domain.Budget
-	if ok, err := r.kv.GetJSON(ctx, BudgetsKey, &list); err != nil {
-		log.Printf("budgets cache: %v", err)
-	} else if ok {
-		return list, nil
-	}
-
-	list, err := r.BudgetRepository.List(ctx)
+func (r *ReportRepository) TotalsByCategory(ctx context.Context, from, to time.Time) ([]domain.CategoryTotal, error) {
+	// PostgreSQL changes the version in the same commit as the data. A delayed
+	// Redis write can only populate a key for a prior version.
+	version, err := r.source.ReportVersion(ctx)
 	if err != nil {
-		return nil, err
+		log.Printf("report cache version: %v", err)
+		return r.source.TotalsByCategory(ctx, from, to)
 	}
-	if err := r.kv.SetJSON(ctx, BudgetsKey, list, budgetsTTL); err != nil {
-		log.Printf("budgets cache: %v", err)
+	if version == "" {
+		return r.source.TotalsByCategory(ctx, from, to)
 	}
-	return list, nil
-}
 
-type ExpenseRepository struct {
-	domain.ExpenseRepository
-	kv *cache.Cache
-}
-
-func NewExpenseRepository(next domain.ExpenseRepository, kv *cache.Cache) *ExpenseRepository {
-	return &ExpenseRepository{ExpenseRepository: next, kv: kv}
-}
-
-func (r *ExpenseRepository) TotalsByCategory(ctx context.Context, from, to time.Time) ([]domain.CategoryTotal, error) {
-	key := ReportKeyPrefix + from.Format(dateLayout) + ":" + to.Format(dateLayout)
-
+	key := fmt.Sprintf("%s%d:%s:%s:%s", ReportKeyPrefix, domain.UserID(ctx), version, from.Format(dateLayout), to.Format(dateLayout))
 	var totals []domain.CategoryTotal
-	if ok, err := r.kv.GetJSON(ctx, key, &totals); err != nil {
+	cacheCtx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	found, err := r.kv.GetJSON(cacheCtx, key, &totals)
+	cancel()
+	if err != nil {
 		log.Printf("report cache: %v", err)
-	} else if ok {
+	} else if found {
 		log.Printf("report cache hit: %s", key)
 		return totals, nil
 	}
 	log.Printf("report cache miss: %s", key)
 
-	totals, err := r.ExpenseRepository.TotalsByCategory(ctx, from, to)
+	totals, err = r.source.TotalsByCategory(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.kv.SetJSON(ctx, key, totals, reportTTL); err != nil {
+	cacheCtx, cancel = context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	if err := r.kv.SetJSON(cacheCtx, key, totals, reportTTL); err != nil {
 		log.Printf("report cache: %v", err)
 	}
 	return totals, nil

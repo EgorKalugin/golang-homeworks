@@ -9,10 +9,15 @@ import (
 // other transactions and budget updates in the same category.
 type categoryLocks struct {
 	mu   sync.Mutex
-	held map[string]chan struct{}
+	held map[categoryLockKey]chan struct{}
 }
 
-func (l *categoryLocks) lock(ctx context.Context, category string) (func(), error) {
+type categoryLockKey struct {
+	userID   int64
+	category string
+}
+
+func (l *categoryLocks) lock(ctx context.Context, category categoryLockKey) (func(), error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err

@@ -1,107 +1,131 @@
 # CashCraft HTTP API
 
-Gateway обслуживает HTTP, Ledger выполняет бизнес-операции через gRPC.
-Подготовка `.env`, миграции и запуск сервисов описаны в [README репозитория](../README.md).
+[Спецификация OpenAPI](openapi.yaml) · [Запуск Docker Compose](../README.md#локальный-запуск) · [Google Таблицы](sheets/README.md)
 
-## Проверка в Docker Compose
+## Регистрация и вход
 
-Выполняйте команды из корня репозитория после запуска стенда. Создайте бюджет
-и транзакцию, импортируйте ещё одну транзакцию и запросите списки и сводку.
-
-```sh
-curl -fsS http://localhost:8080/ping
-curl -fsS http://localhost:8080/api/budgets \
-  -H 'Content-Type: application/json' -d '{"category":"hw12-smoke","limit":1000}'
-curl -fsS http://localhost:8080/api/budgets
-
-curl -fsS http://localhost:8080/api/transactions \
-  -H 'Content-Type: application/json' \
-  -d '{"amount":450,"category":"hw12-smoke","date":"2025-09-10"}'
-curl -fsS http://localhost:8080/api/transactions/bulk \
-  -H 'Content-Type: application/json' \
-  -d '[{"amount":70,"category":"hw12-smoke","date":"2025-09-11"}]'
-curl -fsS http://localhost:8080/api/transactions
-curl -fsS 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30'
-```
-
-Сопоставление ошибок Ledger и ответов Gateway.
-
-| gRPC | HTTP |
-|---|---|
-| `InvalidArgument` | `400 Bad Request` |
-| `FailedPrecondition`, `Aborted` | `409 Conflict` |
-| `DeadlineExceeded` | `504 Gateway Timeout` |
-| Остальные ошибки RPC | `500 Internal Server Error` |
-
-## Пакетный импорт транзакций
-
-`POST /api/transactions/bulk` принимает JSON-массив объектов с теми же полями,
-что и `POST /api/transactions`: `amount`, `category`, необязательное `description`
-и `date` в формате `YYYY-MM-DD`. Параметр `workers` задаёт положительное целое
-число воркеров. По умолчанию их 4.
+Публичны `GET /ping`, `POST /api/auth/register` и `POST /api/auth/login`.
+При регистрации и входе Auth возвращает JWT в поле `token`. Для остальных
+эндпоинтов передавайте его в заголовке `Authorization: Bearer …`. В командных
+примерах используются `curl` и `jq`.
 
 ```sh
-curl -i 'http://localhost:8080/api/transactions/bulk?workers=4' \
-  -H 'Content-Type: application/json' \
-  -d '[
-    {"amount":70,"category":"транспорт","description":"проезд","date":"2025-09-10"},
-    {"amount":0,"category":"еда","date":"2025-09-10"}
-  ]'
+BASE=http://127.0.0.1:8080
+ACCOUNT='{"email":"demo@example.org","password":"demo-password-123"}'
 
-curl -i 'http://localhost:8080/api/transactions/bulk' \
-  -H 'Content-Type: application/json' --data-binary @transactions.json
+curl -fsS "$BASE/ping"
+curl -fsS "$BASE/api/auth/register" \
+  -H 'Content-Type: application/json' --data "$ACCOUNT" | jq '{token_type,expires_in}'
+
+TOKEN=$(curl -fsS "$BASE/api/auth/login" \
+  -H 'Content-Type: application/json' --data "$ACCOUNT" | jq -er .token)
 ```
 
-Для завершившегося импорта Gateway возвращает `200 OK`, даже если часть
-транзакций или весь пакет отклонены. В `errors` указаны индексы элементов
-исходного массива, начиная с нуля. Порядок сохранения транзакций зависит
-от работы воркеров.
+Регистрация возвращает `201`, вход — `200`, повторная регистрация с тем же
+email — `409`. Неверные данные для входа, отсутствующий или недействительный
+токен дают `401`. Каждый аккаунт работает со своими транзакциями и бюджетами.
+
+## Транзакции и бюджеты
+
+Суммы и лимиты передаются как положительные целые числа в выбранной денежной
+единице. Дата транзакции указывается в формате `YYYY-MM-DD`. Установка бюджета
+для существующей категории обновляет её лимит. Лимит сравнивается с накопленной
+суммой расходов владельца в этой категории.
+
+```sh
+curl -fsS "$BASE/api/budgets" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{"category":"Продукты","limit":1000}'
+curl -fsS "$BASE/api/budgets" -H "Authorization: Bearer $TOKEN"
+
+curl -fsS "$BASE/api/transactions" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"amount":380,"category":"Продукты","description":"Покупка","date":"2025-09-12"}'
+curl -fsS "$BASE/api/transactions" -H "Authorization: Bearer $TOKEN"
+```
+
+Попытка записать в ту же категорию ещё 700 вернёт `409` с
+`{"error":"budget exceeded"}`. Запись отклоняется целиком.
+
+## Сводка и кеш Redis
+
+```sh
+curl -fsS "$BASE/api/reports/summary?from=2025-09-12&to=2025-09-12" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Обе даты входят в период. Суммы отчёта включают расходы за период. Процент
+для категории с бюджетом — её расходы за период, делённые на текущий лимит
+и умноженные на 100. Категории с бюджетом и без трат имеют нулевой итог
+и процент. Категории без установленного бюджета содержат поля `category`
+и `total`.
 
 ```json
 {
-  "accepted": 1,
-  "rejected": 1,
-  "errors": [{"index": 1, "error": "amount must be positive, got 0"}]
-}
-```
-
-Пустой массив даёт ответ `{"accepted":0,"rejected":0,"errors":[]}`. Некорректный
-JSON, тело другого типа или неверный `workers` дают `400 Bad Request`.
-При таймауте или отмене Gateway использует ответ `504 Gateway Timeout` из ДЗ 9
-с телом `{"error":"request timed out or was canceled"}`. Уже сохранённые
-транзакции остаются в базе.
-
-## Сводка расходов
-
-`GET /api/reports/summary` принимает обязательные параметры `from` и `to` в формате
-`YYYY-MM-DD`. Обе даты входят в период. При некорректной дате или `from > to`
-API возвращает `400 Bad Request` с описанием ошибки в поле `error`.
-
-```sh
-curl 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30'
-```
-
-Успешный ответ `200 OK` содержит общий итог и суммы по категориям.
-
-```json
-{
-  "from": "2025-09-01",
-  "to": "2025-09-30",
-  "total": 520,
+  "from": "2025-09-12",
+  "to": "2025-09-12",
+  "total": 380,
   "categories": [
-    {"category": "еда", "total": 450},
-    {"category": "транспорт", "total": 70}
+    {"category": "Продукты", "total": 380, "budget_limit": 1000, "budget_used_percent": 38}
   ]
 }
 ```
 
-## Таймауты запросов
+Повторите запрос дважды в течение 30 секунд и посмотрите журнал из корня
+репозитория.
 
-Gateway даёт каждому API-запросу **2 секунды** по умолчанию. Чтобы изменить лимит,
-передайте положительную длительность Go через `REQUEST_TIMEOUT`, например
-`REQUEST_TIMEOUT=50ms go run .` из каталога `gateway`. Без переменной действует
-значение по умолчанию.
+```sh
+docker compose logs ledger | grep 'report cache'
+```
 
-При истечении срока Gateway возвращает `504 Gateway Timeout` с JSON
-`{"error":"request timed out or was canceled"}`. Отмена запроса передаётся в Ledger
-и в SQL-запросы. Для отмены используется тот же ответ, если соединение ещё открыто.
+Первый расчёт даёт `report cache miss`, повтор — `report cache hit`. Изменение
+бюджета или успешная запись транзакции меняет версию кеша владельца.
+
+## CSV и пакетный импорт
+
+CSV импортируется в UTF-8. Первая строка использует заголовки
+`amount,category,description,date`. Пример смешанного результата:
+
+```sh
+curl -fsS "$BASE/api/transactions/import.csv?workers=4" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/csv' --data-binary @- <<'CSV'
+amount,category,description,date
+200,Транспорт,Проезд,2025-09-12
+0,Транспорт,Нулевая сумма,2025-09-12
+CSV
+
+curl -fsS "$BASE/api/transactions/export.csv" \
+  -H "Authorization: Bearer $TOKEN" -o transactions.csv
+```
+
+Пример ответа импорта: `{"accepted":1,"rejected":1,"errors":[{"index":3,"error":"amount must be positive, got 0"}]}`.
+`index` для CSV — номер физической строки с единицы. В экспорте к тексту,
+похожему на формулу таблицы, добавляется апостроф. При повторном импорте он
+читается как часть текста.
+
+JSON-вариант импорта принимает массив транзакций. В его ответе `index` —
+индекс элемента массива с нуля.
+
+```sh
+curl -fsS "$BASE/api/transactions/bulk?workers=4" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '[{"amount":75,"category":"Транспорт","date":"2025-09-12"}]'
+```
+
+Импорт поддерживает от 1 до 32 воркеров, по умолчанию 4. Пакет может содержать
+до 1000 транзакций, максимальный размер тела — 1 МиБ. Завершившийся импорт
+возвращает `200` со сводкой принятых и отклонённых строк. Если запрос прерван,
+уже подтверждённые в PostgreSQL записи сохраняются.
+
+## Ошибки
+
+Ответы с ошибкой имеют формат `{"error":"описание"}`.
+
+| gRPC | HTTP |
+|---|---|
+| `InvalidArgument` | `400 Bad Request` |
+| `Unauthenticated` | `401 Unauthorized` |
+| `PermissionDenied` | `403 Forbidden` |
+| `FailedPrecondition`, `Aborted`, `AlreadyExists` | `409 Conflict` |
+| `Unavailable` | `503 Service Unavailable` |
+| `DeadlineExceeded`, `Canceled` | `504 Gateway Timeout` |
+| Другие ошибки RPC | `500 Internal Server Error` |

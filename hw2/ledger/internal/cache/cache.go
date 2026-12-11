@@ -85,16 +85,6 @@ func (c *Cache) SetJSON(ctx context.Context, key string, v any, ttl time.Duratio
 	return nil
 }
 
-func (c *Cache) Del(ctx context.Context, keys ...string) error {
-	if c == nil {
-		return nil
-	}
-	if err := c.client.Del(ctx, keys...).Err(); err != nil {
-		return fmt.Errorf("redis del: %w", err)
-	}
-	return nil
-}
-
 func (c *Cache) DelPrefix(ctx context.Context, prefix string) error {
 	if c == nil {
 		return nil

@@ -1,93 +1,88 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
-	"sync/atomic"
 
 	"ledger/domain"
 )
 
-type importJob struct {
-	index int
-	tx    domain.Transaction
-}
-
 type importResult struct {
-	index int
-	err   error
+	finished bool
+	err      error
 }
 
 func (s *ledger) ImportTransactions(ctx context.Context, txs []domain.Transaction, workers int) (domain.TransactionImportSummary, error) {
-	if workers <= 0 {
-		return domain.TransactionImportSummary{}, errors.New("workers must be a positive integer")
+	if err := domain.ValidateImport(len(txs), int64(workers)); err != nil {
+		return domain.TransactionImportSummary{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	workCtx, stopWork := context.WithCancel(ctx)
+	defer stopWork()
 
-	jobs := make(chan importJob)
-	results := make(chan importResult)
-	summary := make(chan domain.TransactionImportSummary)
-	go collectImportResults(results, summary)
-
+	jobs := make(chan int)
+	results := make([]importResult, len(txs))
 	var group sync.WaitGroup
+	var firstError sync.Once
+	var workerErr error
 	for range min(workers, len(txs)) {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			for job := range jobs {
-				if ctx.Err() != nil {
+		group.Go(func() {
+			for index := range jobs {
+				if workCtx.Err() != nil {
 					return
 				}
-				_, err := s.addTransaction(ctx, job.tx)
-				if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+				_, err := s.addTransaction(workCtx, txs[index])
+				if err != nil && !domain.IsValidationError(err) && !errors.Is(err, domain.ErrBudgetExceeded) {
+					if workCtx.Err() == nil {
+						firstError.Do(func() {
+							workerErr = err
+							stopWork()
+						})
+					}
 					return
 				}
-				results <- importResult{index: job.index, err: err}
+				// Each job writes its own index. The caller waits before reading results.
+				results[index] = importResult{finished: true, err: err}
 			}
-		}()
+		})
 	}
 
 sendJobs:
-	for index, tx := range txs {
+	for index := range txs {
 		select {
-		case <-ctx.Done():
+		case <-workCtx.Done():
 			break sendJobs
-		case jobs <- importJob{index: index, tx: tx}:
+		case jobs <- index:
 		}
 	}
 	close(jobs)
 	group.Wait()
-	close(results)
 
-	report := <-summary
+	report := summarizeImport(results)
 	if err := ctx.Err(); err != nil {
 		return report, fmt.Errorf("import transactions: %w", err)
+	}
+	if workerErr != nil {
+		return report, fmt.Errorf("import transactions: %w", workerErr)
 	}
 	return report, nil
 }
 
-func collectImportResults(results <-chan importResult, summary chan<- domain.TransactionImportSummary) {
-	var accepted, rejected atomic.Int64
-	failures := []domain.TransactionImportError{}
-	for result := range results {
-		if result.err == nil {
-			accepted.Add(1)
+func summarizeImport(results []importResult) domain.TransactionImportSummary {
+	report := domain.TransactionImportSummary{Errors: []domain.TransactionImportError{}}
+	for index, result := range results {
+		if !result.finished {
 			continue
 		}
-		rejected.Add(1)
-		failures = append(failures, domain.TransactionImportError{Index: result.index, Error: result.err.Error()})
+		if result.err == nil {
+			report.Accepted++
+			continue
+		}
+		report.Rejected++
+		report.Errors = append(report.Errors, domain.TransactionImportError{Index: index, Error: result.err.Error()})
 	}
-	slices.SortFunc(failures, func(a, b domain.TransactionImportError) int {
-		return cmp.Compare(a.Index, b.Index)
-	})
-	summary <- domain.TransactionImportSummary{
-		Accepted: accepted.Load(),
-		Rejected: rejected.Load(),
-		Errors:   failures,
-	}
+	return report
 }

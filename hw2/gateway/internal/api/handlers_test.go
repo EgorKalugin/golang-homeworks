@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -93,7 +94,7 @@ func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 
 func TestLedgerAPI(t *testing.T) {
 	tx := &ledgerv1.Transaction{Id: 7, Amount: 300, Category: "еда", Description: "обед", Date: "2025-09-10"}
-	h := NewRouter(NewHandlers(testClient(t, testLedger{
+	h := testRouter(NewHandlers(testClient(t, testLedger{
 		set: func(_ context.Context, req *ledgerv1.CreateBudgetRequest) (*ledgerv1.Budget, error) {
 			assert.Equal(t, "еда", req.GetCategory())
 			assert.EqualValues(t, 500, req.GetLimit())
@@ -114,7 +115,11 @@ func TestLedgerAPI(t *testing.T) {
 			assert.Equal(t, "2025-09-30", req.GetTo())
 			return &ledgerv1.ReportSummaryResponse{
 				From: req.GetFrom(), To: req.GetTo(), Total: 300,
-				Categories: []*ledgerv1.CategoryTotal{{Category: "еда", Total: 300}},
+				Categories: []*ledgerv1.CategoryTotal{
+					{Category: "еда", Total: 300, BudgetLimit: proto.Int64(500), BudgetUsedPercent: proto.Float64(60)},
+					{Category: "транспорт", BudgetLimit: proto.Int64(200), BudgetUsedPercent: proto.Float64(0)},
+					{Category: "досуг", Total: 0},
+				},
 			}, nil
 		},
 	})))
@@ -130,7 +135,10 @@ func TestLedgerAPI(t *testing.T) {
 		{http.MethodPost, "/api/transactions", `{"amount":300,"category":"еда","description":"обед","date":"2025-09-10"}`, http.StatusCreated, wantTx},
 		{http.MethodGet, "/api/transactions", "", http.StatusOK, "[" + wantTx + "]"},
 		{http.MethodGet, "/api/reports/summary?from=2025-09-01&to=2025-09-30", "", http.StatusOK,
-			`{"from":"2025-09-01","to":"2025-09-30","total":300,"categories":[{"category":"еда","total":300}]}`},
+			`{"from":"2025-09-01","to":"2025-09-30","total":300,"categories":[
+				{"category":"еда","total":300,"budget_limit":500,"budget_used_percent":60},
+				{"category":"транспорт","total":0,"budget_limit":200,"budget_used_percent":0},
+				{"category":"досуг","total":0}]}`},
 	} {
 		rec := send(t, h, test.method, test.path, test.body)
 		assert.Equal(t, test.code, rec.Code, test.path)
@@ -146,13 +154,14 @@ func TestRPCStatusMapping(t *testing.T) {
 	}{
 		{codes.InvalidArgument, http.StatusBadRequest, `{"error":"ledger rejected request"}`},
 		{codes.FailedPrecondition, http.StatusConflict, `{"error":"budget exceeded"}`},
-		{codes.Aborted, http.StatusConflict, `{"error":"budget exceeded"}`},
+		{codes.Aborted, http.StatusConflict, `{"error":"request conflict"}`},
+		{codes.Canceled, http.StatusGatewayTimeout, `{"error":"request timed out or was canceled"}`},
 		{codes.DeadlineExceeded, http.StatusGatewayTimeout, `{"error":"request timed out or was canceled"}`},
 		{codes.Internal, http.StatusInternalServerError, `{"error":"internal server error"}`},
-		{codes.Unavailable, http.StatusInternalServerError, `{"error":"internal server error"}`},
+		{codes.Unavailable, http.StatusServiceUnavailable, `{"error":"service unavailable"}`},
 	} {
 		t.Run(test.rpc.String(), func(t *testing.T) {
-			h := NewRouter(NewHandlers(testClient(t, testLedger{
+			h := testRouter(NewHandlers(testClient(t, testLedger{
 				add: func(context.Context, *ledgerv1.CreateTransactionRequest) (*ledgerv1.Transaction, error) {
 					return nil, status.Error(test.rpc, "ledger rejected request")
 				},
@@ -175,7 +184,7 @@ func TestAPIRequestTimeout(t *testing.T) {
 			return nil, status.FromContextError(ctx.Err()).Err()
 		},
 	})
-	h := NewRouterWithTimeout(NewHandlers(client), 200*time.Millisecond)
+	h := testRouterWithTimeout(NewHandlers(client), 200*time.Millisecond)
 	rec := send(t, h, http.MethodGet, "/api/reports/summary?from=2025-09-01&to=2025-09-30", "")
 	require.Equal(t, http.StatusGatewayTimeout, rec.Code)
 	assert.JSONEq(t, `{"error":"request timed out or was canceled"}`, rec.Body.String())
@@ -184,5 +193,28 @@ func TestAPIRequestTimeout(t *testing.T) {
 		assert.Error(t, err)
 	case <-time.After(time.Second):
 		t.Fatal("RPC server did not observe the deadline")
+	}
+}
+
+func TestHTTPJSONCannotHideInvalidData(t *testing.T) {
+	h := testRouter(NewHandlers(nil))
+	for _, tc := range []struct {
+		name, path, body, want string
+		code                   int
+	}{
+		{"trailing object", "/api/budgets", `{"category":"еда","limit":1} {}`, "single object", http.StatusBadRequest},
+		{"null", "/api/budgets", `null`, "expected an object", http.StatusBadRequest},
+		{"unknown property", "/api/budgets", `{"category":"еда","limit":1,"user_id":2}`, "unknown field", http.StatusBadRequest},
+		{"numeric overflow", "/api/budgets", `{"category":"еда","limit":1000000000000}`, "at most", http.StatusBadRequest},
+		{"noncanonical date", "/api/transactions", `{"category":"еда","amount":1,"date":"2025-09-1"}`, "YYYY-MM-DD", http.StatusBadRequest},
+		{"invalid encoding", "/api/budgets", "{\"category\":\"\xff\",\"limit\":1}", "valid UTF-8", http.StatusBadRequest},
+		{"oversized category", "/api/budgets", `{"category":"` + strings.Repeat("ё", maxCategoryBytes/2+1) + `","limit":1}`, "256 bytes", http.StatusBadRequest},
+		{"oversized object", "/api/budgets", strings.Repeat(" ", maxRequestBytes+1), "1 MiB", http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := send(t, h, http.MethodPost, tc.path, tc.body)
+			require.Equal(t, tc.code, rec.Code)
+			assert.Contains(t, decode[ErrorResponse](t, rec).Error, tc.want)
+		})
 	}
 }

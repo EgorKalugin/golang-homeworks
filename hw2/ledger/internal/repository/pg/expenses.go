@@ -3,11 +3,11 @@ package pg
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	"ledger/domain"
-	"ledger/internal/repository"
 )
 
 const dateLayout = "2006-01-02"
@@ -23,9 +23,9 @@ func NewExpenseRepository(db *sql.DB) *ExpenseRepository {
 }
 
 func (r *ExpenseRepository) Add(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
-	err := r.db.QueryRowContext(ctx,
-		`INSERT INTO expenses (amount, category, description, date) VALUES ($1, $2, $3, $4) RETURNING id`,
-		tx.Amount, tx.Category, tx.Description, tx.Date).Scan(&tx.ID)
+	err := store(ctx, r.db).QueryRowContext(ctx,
+		`INSERT INTO expenses (user_id, amount, category, description, date) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		domain.UserID(ctx), tx.Amount, tx.Category, tx.Description, tx.Date.Format(dateLayout)).Scan(&tx.ID)
 	if err != nil {
 		return domain.Transaction{}, fmt.Errorf("insert transaction: %w", err)
 	}
@@ -35,7 +35,7 @@ func (r *ExpenseRepository) Add(ctx context.Context, tx domain.Transaction) (dom
 func (r *ExpenseRepository) List(ctx context.Context) ([]domain.Transaction, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, amount::bigint, category, COALESCE(description, ''), date
-		FROM expenses ORDER BY date DESC, id DESC`)
+		FROM expenses WHERE user_id = $1 ORDER BY date DESC, id DESC`, domain.UserID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list transactions: %w", err)
 	}
@@ -57,52 +57,60 @@ func (r *ExpenseRepository) List(ctx context.Context) ([]domain.Transaction, err
 
 func (r *ExpenseRepository) SumByCategory(ctx context.Context, category string) (int, error) {
 	var spent int
-	if err := r.db.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(amount), 0)::bigint FROM expenses WHERE category = $1`, category).Scan(&spent); err != nil {
+	if err := store(ctx, r.db).QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount), 0)::bigint FROM expenses WHERE user_id = $1 AND category = $2`,
+		domain.UserID(ctx), category).Scan(&spent); err != nil {
 		return 0, fmt.Errorf("sum by category: %w", err)
 	}
 	return spent, nil
 }
 
 func (r *ExpenseRepository) TotalsByCategory(ctx context.Context, from, to time.Time) ([]domain.CategoryTotal, error) {
-	start, end := from.Format(dateLayout), to.Format(dateLayout)
-	categories, err := r.reportCategories(ctx, start, end)
-	if err != nil {
-		return nil, err
-	}
-	return repository.CategoryTotals(ctx, categories, func(ctx context.Context, category string) (int, error) {
-		var total int
-		err := r.db.QueryRowContext(ctx, `
-			SELECT COALESCE(SUM(amount), 0)::bigint FROM expenses
-			WHERE category = $1 AND date BETWEEN $2::date AND $3::date`, category, start, end).Scan(&total)
-		if err != nil {
-			return 0, fmt.Errorf("sum expenses for category %q: %w", category, err)
-		}
-		return total, nil
-	})
-}
-
-func (r *ExpenseRepository) reportCategories(ctx context.Context, from, to string) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT DISTINCT category
-		FROM expenses
-		WHERE date BETWEEN $1::date AND $2::date
-		ORDER BY category`, from, to)
+		WITH totals AS (
+			SELECT category, SUM(amount) AS total
+			FROM expenses
+			WHERE user_id = $1 AND date BETWEEN $2::date AND $3::date
+			GROUP BY category
+		), limits AS (
+			SELECT category, limit_amount FROM budgets WHERE user_id = $1
+		)
+		SELECT category, COALESCE(total, 0)::bigint, limit_amount::bigint
+		FROM totals FULL JOIN limits USING (category)
+		ORDER BY category`, domain.UserID(ctx), from.Format(dateLayout), to.Format(dateLayout))
 	if err != nil {
 		return nil, fmt.Errorf("list report categories: %w", err)
 	}
 	defer rows.Close()
 
-	var categories []string
+	totals := []domain.CategoryTotal{}
 	for rows.Next() {
-		var category string
-		if err := rows.Scan(&category); err != nil {
+		var total domain.CategoryTotal
+		var limit sql.NullInt64
+		if err := rows.Scan(&total.Category, &total.Total, &limit); err != nil {
 			return nil, fmt.Errorf("list report categories: scan: %w", err)
 		}
-		categories = append(categories, category)
+		if limit.Valid && limit.Int64 > 0 {
+			total.SetBudget(int(limit.Int64))
+		}
+		totals = append(totals, total)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list report categories: %w", err)
 	}
-	return categories, nil
+	return totals, nil
+}
+
+func (r *ExpenseRepository) ReportVersion(ctx context.Context) (string, error) {
+	var version string
+	err := r.db.QueryRowContext(ctx, `
+		SELECT version::text FROM ledger_report_versions WHERE user_id = $1`,
+		domain.UserID(ctx)).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read report cache version: %w", err)
+	}
+	return version, nil
 }

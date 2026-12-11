@@ -1,91 +1,88 @@
-# CashCraft
+# CashCraft — система аналитики личных трат
 
-Gateway принимает HTTP-запросы и передаёт операции в Ledger по gRPC. Ledger
-проверяет данные и лимиты, сохраняет транзакции в PostgreSQL и рассчитывает отчёты.
-HTTP-контракты и примеры запросов описаны в [документации API](hw2/README.md).
+CashCraft хранит бюджеты и транзакции, проверяет лимиты и рассчитывает расходы
+за выбранный период. Основной интерфейс — Google Таблицы.
 
-## Запуск в Docker Compose
-
-Команды выполняются из корня репозитория. Нужны Docker с Compose, Go и Goose.
-
-```sh
-go install github.com/pressly/goose/v3/cmd/goose@latest
-cp .env.example .env
-docker compose up -d --wait db
-make migrate-up
-make compose-up
-curl -fsS http://localhost:8080/ping
-curl -fsS http://localhost:8080/api/transactions
-```
-
-Если сервис `db` уже запущен, переходите к `make migrate-up`. Для внешней базы
-задайте DSN для хоста в `DATABASE_URL` и DSN для контейнера Ledger в
-`LEDGER_DATABASE_URL`. Если внешний PostgreSQL занимает порт `5432` на хосте,
-задайте свободный `POSTGRES_PORT` для сервиса `db`.
-
-Ledger пишет в лог `gRPC listening on 0.0.0.0:50051`. Gateway проверяет
-готовность Ledger по gRPC и пишет `connected to Ledger at ledger:50051`.
-`GET /ping` возвращает `pong` и используется для проверки Gateway.
-
-## Переменные окружения
-
-Compose читает `.env` из корня. Значения из окружения имеют приоритет.
-`make migrate-up` и `make migrate-down` также берут `DATABASE_URL` из окружения
-или `.env`. Для `.env` используйте синтаксис присваиваний POSIX shell, как в примере.
-
-| Переменная | Назначение и значение по умолчанию |
+| Компонент | Назначение |
 |---|---|
-| `DATABASE_URL` | DSN для Goose с хоста и для Ledger при запуске на хосте. В `.env.example` указан `localhost:5432`. |
-| `LEDGER_DATABASE_URL` | DSN для Ledger в Compose. Пустое значение использует `db:5432` и настройки `POSTGRES_*`. |
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Пользователь, пароль и база в Compose. Значения по умолчанию — `postgres`, `postgres`, `cashcraft`. При их изменении обновите `DATABASE_URL`. |
-| `POSTGRES_PORT` | Порт PostgreSQL на хосте, по умолчанию `5432`. При смене обновите порт в `DATABASE_URL`. |
-| `LEDGER_PORT` | Порт gRPC Ledger, по умолчанию `50051`. Доступен внутри сети Compose. |
-| `LEDGER_ADDR` | Адрес Ledger для Gateway, `ledger:50051` в Compose и `localhost:50051` при запуске на хосте. При смене `LEDGER_PORT` обновите адрес в `.env`. |
-| `GATEWAY_PORT` | Порт HTTP Gateway внутри контейнера и на хосте, по умолчанию `8080`. |
-| `REQUEST_TIMEOUT` | Таймаут HTTP-запроса и связанного RPC в формате длительности Go, по умолчанию `2s`. |
-| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | Опциональный кеш Ledger. По умолчанию Ledger использует `localhost:6379`, базу `0` и пустой пароль. При недоступном Redis Ledger продолжает работу с PostgreSQL. |
+| [Gateway](hw2/gateway) | Принимает HTTP-запросы, проверяет JWT и вызывает Auth или Ledger по gRPC. Обрабатывает JSON и CSV. |
+| [Auth](hw2/auth) | Регистрирует пользователей, хранит хеши паролей в PostgreSQL и выдаёт JWT. |
+| [Ledger](hw2/ledger) | Хранит бюджеты и транзакции в PostgreSQL, применяет бизнес-правила и кеширует отчёты в Redis. |
+| [Google Таблицы](hw2/sheets) | Отправляют бюджеты и транзакции по флажку и выводят отчёт на отдельном листе. |
 
-Gateway при запуске ждёт ответа на gRPC-проверку до 10 секунд.
-Операции бизнес-логики Ledger ограничены 5 секундами или более ранним сроком из запроса.
+[Спецификация OpenAPI](hw2/openapi.yaml) · [Примеры HTTP-запросов](hw2/README.md) · [Подключение Google Таблиц и демонстрация](hw2/sheets/README.md)
 
-## Makefile
+## Локальный запуск
 
-| Цель | Действие |
+Из корня репозитория выполните `cp -n .env.example .env`. Если `JWT_SECRET`
+ещё пуст, сгенерируйте ключ командой `openssl rand -hex 32` и впишите его
+в `.env`. Compose применяет миграции Goose до запуска сервисов.
+
+```sh
+docker compose up -d --build --wait
+curl -fsS http://127.0.0.1:8080/ping
+```
+
+Ответ проверки готовности — `pong`. Данные PostgreSQL сохраняются в
+именованном томе. Остановить сервисы можно командой `docker compose down`.
+На хосте Gateway и PostgreSQL доступны через loopback. Порты Auth, Ledger
+и Redis доступны внутри сети Compose.
+
+## Публичный HTTPS для Google Таблиц
+
+На сервере с Docker направьте DNS-запись своего домена на сервер и откройте
+входящие порты 80 и 443. В `.env` задайте `CASHCRAFT_DOMAIN` именем хоста
+без протокола и установите пароль PostgreSQL для этого развёртывания.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build --wait
+curl -fsS https://api.example.org/ping
+```
+
+В примере замените `api.example.org` своим доменом. Caddy получает сертификат
+и проксирует запросы в Gateway. Введите этот HTTPS-адрес в меню CashCraft
+в Google Таблице. [Документация Caddy об Automatic HTTPS](https://caddyserver.com/docs/automatic-https)
+
+## Конфигурация
+
+Compose читает `.env` в корне. Значения из окружения имеют приоритет.
+
+| Переменная | Назначение |
 |---|---|
-| `make build` | Собирает `bin/ledger` и `bin/gateway`. |
-| `make test` | Запускает `go test ./...` в обоих модулях. Интеграционные тесты используют отдельную БД. [Настройка тестовой БД](hw2/ledger/README.md#tests). |
-| `make migrate-up` | Применяет миграции Goose. |
-| `make migrate-down` | Откатывает последнюю применённую миграцию Goose. |
-| `make compose-up` | Собирает образы, запускает три сервиса и ждёт готовности. |
-| `make compose-down` | Останавливает стенд. |
-| `make logs` | Показывает поток логов Gateway и PostgreSQL. Логи Ledger доступны через `docker compose logs -f ledger`. |
-| `make proto` | Генерирует Go-код из общего `ledger.proto` в каждый модуль. |
+| `JWT_SECRET`, `JWT_TTL` | Общий секрет Auth и Gateway, минимум 32 байта. Срок токена по умолчанию — 1 час. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Настройки PostgreSQL в Compose, по умолчанию `postgres`, `postgres`, `cashcraft`, `5432`. |
+| `DATABASE_URL` | DSN для запуска Auth, Ledger и Goose на хосте. |
+| `LEDGER_DATABASE_URL` | DSN для Auth, Ledger и миграций в контейнерах. Пустое значение использует PostgreSQL из Compose. |
+| `LEDGER_PORT`, `AUTH_PORT`, `GATEWAY_PORT` | Порты Ledger, Auth и Gateway. По умолчанию `50051`, `50052`, `8080`. |
+| `LEDGER_ADDR`, `AUTH_ADDR` | Адреса gRPC для Gateway. Compose вычисляет адреса из имён сервисов и портов. |
+| `REQUEST_TIMEOUT` | Таймаут HTTP-запроса, по умолчанию `2s`. |
+| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | Redis для отчётов, по умолчанию `redis:6379` и база `0` в Compose. Пароль задаётся при подключении к Redis с аутентификацией. |
+| `CASHCRAFT_DOMAIN` | Публичное имя хоста для конфигурации HTTPS. |
 
-Для генерации установите `protoc` и плагины Go, затем выполните `make proto`.
-Makefile добавляет каталог Go-бинарников в `PATH` для Goose и плагинов.
-
-```sh
-go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-make proto
-```
-
-Команды передают `paths=source_relative` обоим плагинам. Исходный контракт
-хранится в [proto/ledger/v1/ledger.proto](proto/ledger/v1/ledger.proto).
-Сгенерированные пакеты расположены в `hw2/ledger/ledger/v1` и `hw2/gateway/ledger/v1`.
-
-## Запуск процессов на хосте
-
-Для запуска на хосте поднимите PostgreSQL и примените миграции. Откройте два
-терминала в корне и запустите Ledger и Gateway.
+## Проверки и разработка
 
 ```sh
-set -a
-. ./.env
-set +a
-go -C hw2/ledger run .
+make test
+make cover
 ```
 
-```sh
-LEDGER_ADDR=localhost:50051 go -C hw2/gateway run .
-```
+`make cover` запускает тесты с `-race` и собирает `hw2/cover.out`. Для
+интеграционных тестов подготовьте отдельную [тестовую базу и Redis](hw2/ledger/README.md#tests).
+Отдельные отчёты по модулям сохраняются в `hw2/{auth,ledger,gateway}/cover.out`.
+
+`make build` собирает три сервиса в `bin/`. Для регенерации контрактов
+установите `protoc`, `protoc-gen-go` и `protoc-gen-go-grpc` и вызовите
+`make proto`. Исходные контракты лежат в [proto](proto/).
+
+Для запуска с хоста примените `make migrate-up` и `make migrate-auth-up`
+с установленным Goose и хостовым `DATABASE_URL`. Загрузите `.env` через
+`set -a; . ./.env; set +a` в каждом терминале. Запустите
+`go -C hw2/ledger run .`, `go -C hw2/auth run .` и `go -C hw2/gateway run .`
+в отдельных терминалах. Адреса gRPC на хосте по умолчанию используют loopback
+и стандартные порты. Для подключения к Redis укажите его хостовый адрес.
+
+При обновлении со схемы до JWT Goose сохраняет прежние строки с `user_id = 0`.
+Администратор может перенести их на определённую учётную запись в транзакции
+PostgreSQL, указав её `users.id` в обеих таблицах. Сначала разрешите возможные
+совпадения категорий в `budgets`. Обычные API-запросы работают с владельцем
+из проверенного JWT.

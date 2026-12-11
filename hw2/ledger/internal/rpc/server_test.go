@@ -88,8 +88,12 @@ func TestLedgerService(t *testing.T) {
 	require.Len(t, report.GetCategories(), 2)
 	assert.Equal(t, "food", report.GetCategories()[0].GetCategory())
 	assert.EqualValues(t, 75, report.GetCategories()[0].GetTotal())
+	assert.EqualValues(t, 100, report.GetCategories()[0].GetBudgetLimit())
+	assert.EqualValues(t, 75, report.GetCategories()[0].GetBudgetUsedPercent())
 	assert.Equal(t, "transport", report.GetCategories()[1].GetCategory())
 	assert.EqualValues(t, 20, report.GetCategories()[1].GetTotal())
+	assert.Nil(t, report.GetCategories()[1].BudgetLimit)
+	assert.Nil(t, report.GetCategories()[1].BudgetUsedPercent)
 
 	_, err = s.GetReportSummary(ctx, &ledgerv1.ReportSummaryRequest{From: "2025-09-11", To: "2025-09-10"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))

@@ -4,13 +4,17 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	authv1 "gateway/auth/v1"
 )
 
-func NewRouter(h *Handlers) http.Handler {
-	return NewRouterWithTimeout(h, DefaultRequestTimeout)
+func NewRouter(h *Handlers, auth authv1.AuthServiceClient, secret []byte, timeout time.Duration) http.Handler {
+	return newRouter(h, auth, timeout, func(next http.Handler) http.Handler {
+		return requireJWT(secret, next)
+	})
 }
 
-func NewRouterWithTimeout(h *Handlers, timeout time.Duration) http.Handler {
+func newRouter(h *Handlers, auth authv1.AuthServiceClient, timeout time.Duration, protect func(http.Handler) http.Handler) http.Handler {
 	api := http.NewServeMux()
 
 	api.HandleFunc("POST /transactions", h.CreateTransaction)
@@ -20,13 +24,17 @@ func NewRouterWithTimeout(h *Handlers, timeout time.Duration) http.Handler {
 	api.HandleFunc("POST /transactions/bulk", h.ImportTransactions)
 	api.HandleFunc("/transactions/bulk", methodNotAllowed)
 
+	api.HandleFunc("POST /transactions/import.csv", h.ImportCSV)
+	api.HandleFunc("/transactions/import.csv", methodNotAllowed)
+	api.HandleFunc("GET /transactions/export.csv", h.ExportCSV)
+	api.HandleFunc("/transactions/export.csv", methodNotAllowed)
+
 	api.HandleFunc("POST /budgets", h.CreateBudget)
 	api.HandleFunc("GET /budgets", h.ListBudgets)
 	api.HandleFunc("/budgets", methodNotAllowed)
 
 	api.HandleFunc("GET /reports/summary", h.ReportSummary)
 	api.HandleFunc("/reports/summary", methodNotAllowed)
-
 	api.HandleFunc("/", notFound)
 
 	root := http.NewServeMux()
@@ -35,7 +43,13 @@ func NewRouterWithTimeout(h *Handlers, timeout time.Duration) http.Handler {
 		_, _ = io.WriteString(w, "pong")
 	})
 	root.HandleFunc("/ping", methodNotAllowed)
-	root.Handle("/api/", http.StripPrefix("/api", api))
+	if auth != nil {
+		root.HandleFunc("POST /api/auth/register", authHandler(auth.Register, http.StatusCreated))
+		root.HandleFunc("POST /api/auth/login", authHandler(auth.Login, http.StatusOK))
+		root.HandleFunc("/api/auth/register", methodNotAllowed)
+		root.HandleFunc("/api/auth/login", methodNotAllowed)
+	}
+	root.Handle("/api/", protect(http.StripPrefix("/api", api)))
 	root.HandleFunc("/", notFound)
 
 	return Logging(RequestTimeout(timeout, JSONContentType(root)))

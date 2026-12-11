@@ -96,10 +96,16 @@ func (s *Server) GetReportSummary(ctx context.Context, req *ledgerv1.ReportSumma
 		Categories: make([]*ledgerv1.CategoryTotal, 0, len(summary.Categories)),
 	}
 	for _, category := range summary.Categories {
-		res.Categories = append(res.Categories, &ledgerv1.CategoryTotal{
-			Category: category.Category,
-			Total:    int64(category.Total),
-		})
+		entry := &ledgerv1.CategoryTotal{
+			Category:          category.Category,
+			Total:             int64(category.Total),
+			BudgetUsedPercent: category.BudgetUsedPercent,
+		}
+		if category.BudgetLimit != nil {
+			limit := int64(*category.BudgetLimit)
+			entry.BudgetLimit = &limit
+		}
+		res.Categories = append(res.Categories, entry)
 	}
 	return res, nil
 }

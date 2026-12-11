@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"math"
 	"net"
 	"os"
 	"os/signal"
@@ -55,15 +54,18 @@ func run(ctx context.Context, budgetsFile string) error {
 	if port == "" {
 		port = "50051"
 	}
-	addr := net.JoinHostPort("0.0.0.0", port)
-	listener, err := net.Listen("tcp4", addr)
+	host := os.Getenv("LEDGER_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	addr := net.JoinHostPort(host, port)
+	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	defer listener.Close()
 
-	// Bulk imports can exceed gRPC's default receive limit.
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(math.MaxInt32))
+	server := grpc.NewServer(grpc.UnaryInterceptor(rpc.RequireOwner))
 	ledgerv1.RegisterLedgerServiceServer(server, rpc.NewServer(svc))
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus(ledgerv1.LedgerService_ServiceDesc.ServiceName, healthpb.HealthCheckResponse_SERVING)

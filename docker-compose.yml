@@ -1,5 +1,22 @@
 name: cashcraft
 
+x-postgres-client: &postgres-client
+  PGHOST: db
+  PGPORT: "5432"
+  PGUSER: ${POSTGRES_USER:-postgres}
+  PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  PGDATABASE: ${POSTGRES_DB:-cashcraft}
+
+x-migrate: &migrate
+  image: ghcr.io/pressly/goose:v3.30.2
+  environment:
+    <<: *postgres-client
+    GOOSE_DRIVER: postgres
+    GOOSE_DBSTRING: ${LEDGER_DATABASE_URL:-sslmode=disable}
+  depends_on:
+    db:
+      condition: service_healthy
+
 services:
   db:
     image: postgres:19-alpine
@@ -13,45 +30,82 @@ services:
       - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 5s
+      interval: 3s
       timeout: 3s
       retries: 10
 
+  migrate-ledger:
+    <<: *migrate
+    volumes:
+      - ./hw2/ledger/migrations:/migrations:ro
+    command: ["-dir", "/migrations", "up"]
+
+  migrate-auth:
+    <<: *migrate
+    volumes:
+      - ./hw2/auth/migrations:/migrations:ro
+    command: ["-dir", "/migrations", "-table", "goose_auth_version", "up"]
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  auth:
+    build: ./hw2/auth
+    restart: unless-stopped
+    environment:
+      <<: *postgres-client
+      DATABASE_URL: ${LEDGER_DATABASE_URL:-sslmode=disable}
+      AUTH_HOST: 0.0.0.0
+      AUTH_PORT: ${AUTH_PORT:-50052}
+      JWT_SECRET: ${JWT_SECRET:?Set a random JWT_SECRET in .env}
+      JWT_TTL: ${JWT_TTL:-1h}
+    depends_on:
+      migrate-auth:
+        condition: service_completed_successfully
+
   ledger:
     build: ./hw2/ledger
+    restart: unless-stopped
     environment:
-      DATABASE_URL: ${LEDGER_DATABASE_URL:-}
-      DB_HOST: db
-      DB_PORT: "5432"
-      DB_USER: ${POSTGRES_USER:-postgres}
-      DB_PASS: ${POSTGRES_PASSWORD:-postgres}
-      DB_NAME: ${POSTGRES_DB:-cashcraft}
+      <<: *postgres-client
+      DATABASE_URL: ${LEDGER_DATABASE_URL:-sslmode=disable}
+      LEDGER_HOST: 0.0.0.0
       LEDGER_PORT: ${LEDGER_PORT:-50051}
-      REDIS_ADDR: ${REDIS_ADDR:-}
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
       REDIS_DB: ${REDIS_DB:-0}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     depends_on:
-      db:
+      migrate-ledger:
+        condition: service_completed_successfully
+      redis:
         condition: service_healthy
 
   gateway:
     build: ./hw2/gateway
+    restart: unless-stopped
     environment:
       LEDGER_ADDR: ${LEDGER_ADDR:-ledger:${LEDGER_PORT:-50051}}
+      AUTH_ADDR: ${AUTH_ADDR:-auth:${AUTH_PORT:-50052}}
       GATEWAY_PORT: ${GATEWAY_PORT:-8080}
       REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-2s}
+      JWT_SECRET: ${JWT_SECRET:?Set a random JWT_SECRET in .env}
     ports:
-      - "${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
     depends_on:
-      db:
-        condition: service_healthy
+      auth:
+        condition: service_started
       ledger:
         condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$$GATEWAY_PORT/ping"]
-      interval: 5s
+      interval: 3s
       timeout: 3s
-      retries: 5
+      retries: 10
 
 volumes:
   postgres_data:

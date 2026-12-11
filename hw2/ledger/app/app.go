@@ -29,18 +29,16 @@ func NewWithConfig(ctx context.Context, cfg Config) (service.Service, func(), er
 	}
 	log.Println("ledger: connected to PostgreSQL")
 
-	var (
-		budgets  domain.BudgetRepository  = pg.NewBudgetRepository(conn)
-		expenses domain.ExpenseRepository = pg.NewExpenseRepository(conn)
-	)
+	budgets := pg.NewBudgetRepository(conn)
+	expenses := pg.NewExpenseRepository(conn)
+	var reports domain.CategoryTotalsReader = expenses
 
 	kv, err := cache.Open(ctx, cfg.Redis)
 	if err != nil {
 		log.Printf("ledger: redis unavailable, caching disabled: %v", err)
 	} else {
 		log.Printf("ledger: connected to Redis at %s (db %d)", cfg.Redis.Addr, cfg.Redis.DB)
-		budgets = cached.NewBudgetRepository(budgets, kv)
-		expenses = cached.NewExpenseRepository(expenses, kv)
+		reports = cached.NewReportRepository(expenses, kv)
 	}
 
 	closeFn := func() {
@@ -51,7 +49,7 @@ func NewWithConfig(ctx context.Context, cfg Config) (service.Service, func(), er
 			log.Printf("ledger: close postgres: %v", err)
 		}
 	}
-	return service.New(budgets, expenses), closeFn, nil
+	return service.NewWithStorage(budgets, expenses, reports, pg.NewCategoryWriter(conn)), closeFn, nil
 }
 
 func NewInMemory() service.Service {

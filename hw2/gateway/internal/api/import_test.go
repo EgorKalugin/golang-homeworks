@@ -14,15 +14,14 @@ import (
 const bulkPath = "/api/transactions/bulk"
 
 func TestBulkImportAPI(t *testing.T) {
-	h := NewRouter(NewHandlers(testClient(t, testLedger{
+	h := testRouter(NewHandlers(testClient(t, testLedger{
 		bulk: func(_ context.Context, req *ledgerv1.ImportTransactionsRequest) (*ledgerv1.ImportTransactionsResponse, error) {
 			assert.EqualValues(t, 2, req.GetWorkers())
-			assert.Len(t, req.GetTransactions(), 3)
+			assert.Len(t, req.GetTransactions(), 2)
 			return &ledgerv1.ImportTransactionsResponse{
-				Accepted: 1, Rejected: 2,
+				Accepted: 1, Rejected: 1,
 				Errors: []*ledgerv1.TransactionImportError{
-					{Index: 1, Error: "date must be in format YYYY-MM-DD"},
-					{Index: 2, Error: "budget exceeded"},
+					{Index: 1, Error: "budget exceeded"},
 				},
 			}, nil
 		},
@@ -39,7 +38,7 @@ func TestBulkImportAPI(t *testing.T) {
 	summary := decode[importResponse](t, rec)
 	assert.EqualValues(t, 1, summary.Accepted)
 	assert.EqualValues(t, 4, summary.Rejected)
-	messages := []string{"cannot unmarshal", "YYYY-MM-DD", "transaction object", "budget exceeded"}
+	messages := []string{"cannot unmarshal", "YYYY-MM-DD", "expected an object", "budget exceeded"}
 	require.Len(t, summary.Errors, len(messages))
 	for i, message := range messages {
 		assert.Equal(t, i+1, summary.Errors[i].Index)
@@ -48,7 +47,7 @@ func TestBulkImportAPI(t *testing.T) {
 }
 
 func TestBulkImportAPIEmptyAndInvalidRequests(t *testing.T) {
-	h := NewRouter(NewHandlers(testClient(t, testLedger{
+	h := testRouter(NewHandlers(testClient(t, testLedger{
 		bulk: func(_ context.Context, req *ledgerv1.ImportTransactionsRequest) (*ledgerv1.ImportTransactionsResponse, error) {
 			assert.EqualValues(t, defaultImportWorkers, req.GetWorkers())
 			assert.Empty(t, req.GetTransactions())
@@ -64,7 +63,7 @@ func TestBulkImportAPIEmptyAndInvalidRequests(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.Contains(t, decode[ErrorResponse](t, rec).Error, "expected")
 	}
-	for _, value := range []string{"", "0", "-1", "two"} {
+	for _, value := range []string{"", "0", "-1", "33", "two"} {
 		rec := send(t, h, http.MethodPost, bulkPath+"?workers="+value, `[]`)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.Contains(t, decode[ErrorResponse](t, rec).Error, "workers")

@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"ledger/domain"
 	"ledger/internal/cache"
 	"ledger/internal/repository/cached"
+	"ledger/internal/repository/pg"
 	"ledger/internal/testdb"
 	"ledger/service"
 )
@@ -30,12 +35,12 @@ func testConfig(t *testing.T) Config {
 	return cfg
 }
 
-func newTestService(t *testing.T) (service.Service, *cache.Cache) {
+func newTestService(t *testing.T) (service.Service, *cache.Cache, *sql.DB) {
 	t.Helper()
 	cfg := testConfig(t)
 	ctx := context.Background()
 
-	testdb.Open(t)
+	conn := testdb.Open(t)
 	kv, _ := cache.Open(ctx, cfg.Redis)
 	dropCache(t, kv)
 
@@ -46,13 +51,12 @@ func newTestService(t *testing.T) (service.Service, *cache.Cache) {
 		dropCache(t, kv)
 		kv.Close()
 	})
-	return svc, kv
+	return svc, kv, conn
 }
 
 func dropCache(t *testing.T, kv *cache.Cache) {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, kv.Del(ctx, cached.BudgetsKey))
 	require.NoError(t, kv.DelPrefix(ctx, cached.ReportKeyPrefix))
 }
 
@@ -72,7 +76,7 @@ func TestNewRespectsContext(t *testing.T) {
 }
 
 func TestLedgerOnPostgres(t *testing.T) {
-	svc, _ := newTestService(t)
+	svc, _, _ := newTestService(t)
 	ctx := context.Background()
 	date := time.Date(2025, 9, 10, 0, 0, 0, 0, time.UTC)
 
@@ -103,7 +107,7 @@ func TestLedgerOnPostgres(t *testing.T) {
 }
 
 func TestImportTransactionsOnPostgres(t *testing.T) {
-	svc, _ := newTestService(t)
+	svc, _, _ := newTestService(t)
 	ctx := t.Context()
 	require.NoError(t, svc.SetBudget(ctx, domain.Budget{Category: "food", Limit: 10}))
 
@@ -122,48 +126,112 @@ func TestImportTransactionsOnPostgres(t *testing.T) {
 	assert.Len(t, saved, 10)
 }
 
-func TestCaching(t *testing.T) {
-	svc, kv := newTestService(t)
-	ctx := context.Background()
+func TestReportCacheRefreshesAndIsolatesUsers(t *testing.T) {
+	svc, kv, conn := newTestService(t)
+	if kv == nil {
+		t.Skip("redis unavailable")
+	}
+	first := domain.WithUserID(t.Context(), 42)
+	other := domain.WithUserID(t.Context(), 43)
 	day := func(d int) time.Time { return time.Date(2025, 9, d, 0, 0, 0, 0, time.UTC) }
 
-	t.Run("budgets list is invalidated on update", func(t *testing.T) {
-		require.NoError(t, svc.SetBudget(ctx, domain.Budget{Category: "еда", Limit: 100}))
-		bs, err := svc.ListBudgets(ctx)
+	require.NoError(t, svc.SetBudget(first, domain.Budget{Category: "food", Limit: 200}))
+	require.NoError(t, svc.SetBudget(first, domain.Budget{Category: "books", Limit: 500}))
+	for _, tx := range []domain.Transaction{
+		{Amount: 100, Category: "food", Date: day(1)},
+		{Amount: 40, Category: "transport", Date: day(10)},
+		{Amount: 50, Category: "food", Date: day(20)},
+	} {
+		_, err := svc.AddTransaction(first, tx)
 		require.NoError(t, err)
-		assert.Equal(t, []domain.Budget{{Category: "еда", Limit: 100}}, bs)
+	}
 
-		require.NoError(t, svc.SetBudget(ctx, domain.Budget{Category: "еда", Limit: 20000}))
-		bs, err = svc.ListBudgets(ctx)
-		require.NoError(t, err)
-		assert.Equal(t, []domain.Budget{{Category: "еда", Limit: 20000}}, bs, "SetBudget must drop budgets:all")
-	})
+	want := domain.ReportSummary{
+		From: "2025-09-01", To: "2025-09-10", Total: 140,
+		Categories: []domain.CategoryTotal{{Category: "books"}, {Category: "food", Total: 100}, {Category: "transport", Total: 40}},
+	}
+	want.Categories[0].SetBudget(500)
+	want.Categories[1].SetBudget(200)
 
-	t.Run("report is cached within TTL", func(t *testing.T) {
-		if kv == nil {
-			t.Skip("redis unavailable")
-		}
-		for _, tx := range []domain.Transaction{
-			{Amount: 100, Category: "еда", Date: day(1)},
-			{Amount: 250, Category: "еда", Date: day(10)},
-			{Amount: 40, Category: "транспорт", Date: day(10)},
-			{Amount: 999, Category: "еда", Date: day(20)},
-		} {
-			_, err := svc.AddTransaction(ctx, tx)
-			require.NoError(t, err)
-		}
-		want := domain.ReportSummary{
-			From: "2025-09-01", To: "2025-09-10", Total: 390,
-			Categories: []domain.CategoryTotal{{Category: "еда", Total: 350}, {Category: "транспорт", Total: 40}},
-		}
-		got, err := svc.ReportSummary(ctx, day(1), day(10))
-		require.NoError(t, err)
-		assert.Equal(t, want, got)
+	got, err := svc.ReportSummary(first, day(1), day(10))
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 
-		_, err = svc.AddTransaction(ctx, domain.Transaction{Amount: 1, Category: "еда", Date: day(5)})
-		require.NoError(t, err)
-		got, err = svc.ReportSummary(ctx, day(1), day(10))
-		require.NoError(t, err)
-		assert.Equal(t, want, got, "second call must be served from cache")
-	})
+	version, err := pg.NewExpenseRepository(conn).ReportVersion(first)
+	require.NoError(t, err)
+	key := fmt.Sprintf("%s42:%s:2025-09-01:2025-09-10", cached.ReportKeyPrefix, version)
+	var cachedTotals []domain.CategoryTotal
+	found, err := kv.GetJSON(first, key, &cachedTotals)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, want.Categories, cachedTotals)
+	got, err = svc.ReportSummary(first, day(1), day(10))
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	got, err = svc.ReportSummary(other, day(1), day(10))
+	require.NoError(t, err)
+	assert.Empty(t, got.Categories)
+
+	_, err = svc.AddTransaction(first, domain.Transaction{Amount: 1, Category: "food", Date: day(5)})
+	require.NoError(t, err)
+	got, err = svc.ReportSummary(first, day(1), day(10))
+	require.NoError(t, err)
+	assert.Equal(t, 141, got.Total)
+	assert.Equal(t, 101, got.Categories[1].Total)
+	assert.InDelta(t, 50.5, *got.Categories[1].BudgetUsedPercent, 0.00001)
+
+	require.NoError(t, svc.SetBudget(first, domain.Budget{Category: "food", Limit: 250}))
+	got, err = svc.ReportSummary(first, day(1), day(10))
+	require.NoError(t, err)
+	assert.Equal(t, 250, *got.Categories[1].BudgetLimit)
+	assert.InDelta(t, 40.4, *got.Categories[1].BudgetUsedPercent, 0.00001)
+}
+
+func TestBudgetIsAtomicAcrossLedgerInstances(t *testing.T) {
+	first, _, conn := newTestService(t)
+	expenses := pg.NewExpenseRepository(conn)
+	second := service.NewWithStorage(pg.NewBudgetRepository(conn), expenses, expenses, pg.NewCategoryWriter(conn))
+	ctx := domain.WithUserID(t.Context(), 42)
+	other := domain.WithUserID(t.Context(), 43)
+	require.NoError(t, first.SetBudget(ctx, domain.Budget{Category: "food", Limit: 5}))
+
+	services := []service.Service{first, second}
+	errs := make(chan error, 20)
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for i := range cap(errs) {
+		group.Go(func() {
+			<-start
+			_, err := services[i%len(services)].AddTransaction(ctx, domain.Transaction{Category: "food", Amount: 1, Date: time.Now()})
+			errs <- err
+		})
+	}
+	close(start)
+	group.Wait()
+	close(errs)
+	var accepted int
+	for err := range errs {
+		switch {
+		case err == nil:
+			accepted++
+		case errors.Is(err, domain.ErrBudgetExceeded):
+		default:
+			t.Fatal(err)
+		}
+	}
+	assert.Equal(t, 5, accepted)
+	saved, err := second.ListTransactions(ctx)
+	require.NoError(t, err)
+	assert.Len(t, saved, 5)
+
+	_, err = second.AddTransaction(other, domain.Transaction{Category: "food", Amount: 6, Date: time.Now()})
+	require.NoError(t, err)
+	saved, err = first.ListTransactions(other)
+	require.NoError(t, err)
+	require.Len(t, saved, 1)
+	assert.Equal(t, 6, saved[0].Amount)
+	budgets, err := first.ListBudgets(other)
+	require.NoError(t, err)
+	assert.Empty(t, budgets)
 }

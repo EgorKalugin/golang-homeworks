@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,9 +22,12 @@ func TestTransactionValidate(t *testing.T) {
 		{"valid without description", Transaction{Amount: 1, Category: "еда", Date: date}, nil},
 		{"zero amount", Transaction{Amount: 0, Category: "еда", Date: date}, ErrNonPositiveAmount},
 		{"negative amount", Transaction{Amount: -100, Category: "еда", Date: date}, ErrNonPositiveAmount},
+		{"amount exceeds database range", Transaction{Amount: MaxAmount + 1, Category: "еда", Date: date}, ErrAmountTooLarge},
 		{"empty category", Transaction{Amount: 100, Category: "", Date: date}, ErrEmptyCategory},
 		{"blank category", Transaction{Amount: 100, Category: " \t", Date: date}, ErrEmptyCategory},
 		{"zero date", Transaction{Amount: 100, Category: "еда"}, ErrZeroDate},
+		{"year outside API range", Transaction{Amount: 100, Category: "еда", Date: date.AddDate(10000, 0, 0)}, ErrInvalidDate},
+		{"NUL description", Transaction{Amount: 100, Category: "еда", Date: date, Description: "a\x00b"}, ErrInvalidText},
 	}
 
 	for _, tt := range tests {
@@ -51,8 +55,10 @@ func TestBudgetValidate(t *testing.T) {
 		{"minimal limit", Budget{Category: "еда", Limit: 1}, nil},
 		{"zero limit", Budget{Category: "еда", Limit: 0}, ErrNonPositiveLimit},
 		{"negative limit", Budget{Category: "еда", Limit: -10}, ErrNonPositiveLimit},
+		{"limit exceeds database range", Budget{Category: "еда", Limit: MaxAmount + 1}, ErrLimitTooLarge},
 		{"empty category", Budget{Category: "", Limit: 5000}, ErrEmptyCategory},
 		{"blank category", Budget{Category: "   ", Limit: 5000}, ErrEmptyCategory},
+		{"category exceeds byte limit", Budget{Category: strings.Repeat("ё", 129), Limit: 5000}, ErrCategoryTooLong},
 	}
 
 	for _, tt := range tests {

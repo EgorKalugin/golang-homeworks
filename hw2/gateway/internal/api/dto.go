@@ -3,7 +3,7 @@ package api
 import ledgerv1 "gateway/ledger/v1"
 
 type CreateTransactionRequest struct {
-	Amount      int    `json:"amount"`
+	Amount      int64  `json:"amount"`
 	Category    string `json:"category"`
 	Description string `json:"description"`
 	Date        string `json:"date"`
@@ -19,7 +19,7 @@ type TransactionResponse struct {
 
 type CreateBudgetRequest struct {
 	Category string `json:"category"`
-	Limit    int    `json:"limit"`
+	Limit    int64  `json:"limit"`
 }
 
 type BudgetResponse struct {
@@ -28,8 +28,10 @@ type BudgetResponse struct {
 }
 
 type CategoryTotalResponse struct {
-	Category string `json:"category"`
-	Total    int64  `json:"total"`
+	Category          string   `json:"category"`
+	Total             int64    `json:"total"`
+	BudgetLimit       *int64   `json:"budget_limit,omitempty"`
+	BudgetUsedPercent *float64 `json:"budget_used_percent,omitempty"`
 }
 
 type ReportSummaryResponse struct {
@@ -45,7 +47,7 @@ type ErrorResponse struct {
 
 func (r CreateTransactionRequest) proto() *ledgerv1.CreateTransactionRequest {
 	return &ledgerv1.CreateTransactionRequest{
-		Amount:      int64(r.Amount),
+		Amount:      r.Amount,
 		Category:    r.Category,
 		Description: r.Description,
 		Date:        r.Date,
@@ -90,7 +92,12 @@ func NewReportSummaryResponse(s *ledgerv1.ReportSummaryResponse) ReportSummaryRe
 		Categories: make([]CategoryTotalResponse, 0, len(s.GetCategories())),
 	}
 	for _, c := range s.GetCategories() {
-		resp.Categories = append(resp.Categories, CategoryTotalResponse{Category: c.GetCategory(), Total: c.GetTotal()})
+		resp.Categories = append(resp.Categories, CategoryTotalResponse{
+			Category:          c.GetCategory(),
+			Total:             c.GetTotal(),
+			BudgetLimit:       c.BudgetLimit,
+			BudgetUsedPercent: c.BudgetUsedPercent,
+		})
 	}
 	return resp
 }

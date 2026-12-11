@@ -3,6 +3,8 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -11,7 +13,11 @@ import (
 	ledgerv1 "gateway/ledger/v1"
 )
 
-const defaultImportWorkers = 4
+const (
+	defaultImportWorkers = 4
+	maxImportWorkers     = 32
+	maxImportItems       = 1_000
+)
 
 type importError struct {
 	Index int    `json:"index"`
@@ -25,67 +31,108 @@ type importResponse struct {
 }
 
 func (h *Handlers) ImportTransactions(w http.ResponseWriter, r *http.Request) {
-	workers := defaultImportWorkers
-	if query := r.URL.Query(); query.Has("workers") {
-		value, err := strconv.Atoi(query.Get("workers"))
-		if err != nil || value <= 0 {
-			writeError(w, http.StatusBadRequest, "workers must be a positive integer")
-			return
-		}
-		workers = value
+	workers, err := importWorkers(r)
+	if err != nil {
+		writeInputError(w, err)
+		return
 	}
 
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	var items []json.RawMessage
 	if err := decoder.Decode(&items); err != nil || items == nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body: expected an array of transactions")
+		writeInvalidImportJSON(w, "expected an array of transactions", err)
 		return
 	}
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
-		writeError(w, http.StatusBadRequest, "invalid JSON body: expected a single array of transactions")
+		writeInvalidImportJSON(w, "expected a single array of transactions", err)
+		return
+	}
+	if len(items) > maxImportItems {
+		writeImportTooManyItems(w)
 		return
 	}
 
-	req := &ledgerv1.ImportTransactionsRequest{
-		Workers:      int64(workers),
-		Transactions: make([]*ledgerv1.CreateTransactionRequest, 0, len(items)),
-	}
-	indices := make([]int, 0, len(items))
-	failures := []importError{}
+	batch := importBatch{workers: workers, failures: []importError{}}
 	for index, item := range items {
 		if writeTimeoutError(w, r.Context().Err()) {
 			return
 		}
-		var tx *CreateTransactionRequest
-		if err := json.Unmarshal(item, &tx); err != nil {
-			failures = append(failures, importError{Index: index, Error: err.Error()})
+		var tx CreateTransactionRequest
+		if err := decodeObject(item, &tx); err != nil {
+			batch.reject(index, err)
 			continue
 		}
-		if tx == nil {
-			failures = append(failures, importError{Index: index, Error: "expected a transaction object"})
-			continue
-		}
-		req.Transactions = append(req.Transactions, tx.proto())
-		indices = append(indices, index)
+		batch.add(index, tx)
 	}
+	h.writeImportResult(w, r, batch)
+}
 
-	summary, err := h.ledger.ImportTransactions(r.Context(), req)
+func writeInvalidImportJSON(w http.ResponseWriter, message string, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeInputError(w, err)
+		return
+	}
+	writeError(w, http.StatusBadRequest, "invalid JSON body: "+message)
+}
+
+func importWorkers(r *http.Request) (int64, error) {
+	query := r.URL.Query()
+	if !query.Has("workers") {
+		return defaultImportWorkers, nil
+	}
+	value, err := strconv.ParseInt(query.Get("workers"), 10, 64)
+	if err != nil || value <= 0 || value > maxImportWorkers {
+		return 0, fmt.Errorf("workers must be an integer between 1 and %d", maxImportWorkers)
+	}
+	return value, nil
+}
+
+func writeImportTooManyItems(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, fmt.Sprintf("import must contain at most %d transactions", maxImportItems))
+}
+
+type importBatch struct {
+	workers      int64
+	transactions []*ledgerv1.CreateTransactionRequest
+	indices      []int
+	failures     []importError
+}
+
+func (b *importBatch) add(index int, tx CreateTransactionRequest) {
+	if err := validateTransaction(tx); err != nil {
+		b.reject(index, err)
+		return
+	}
+	b.transactions = append(b.transactions, tx.proto())
+	b.indices = append(b.indices, index)
+}
+
+func (b *importBatch) reject(index int, err error) {
+	b.failures = append(b.failures, importError{Index: index, Error: err.Error()})
+}
+
+func (h *Handlers) writeImportResult(w http.ResponseWriter, r *http.Request, batch importBatch) {
+	summary, err := h.ledger.ImportTransactions(r.Context(), &ledgerv1.ImportTransactionsRequest{
+		Workers:      batch.workers,
+		Transactions: batch.transactions,
+	})
 	if err != nil {
 		writeRPCError(w, err)
 		return
 	}
 
-	rejected := summary.GetRejected() + int64(len(failures))
+	rejected := summary.GetRejected() + int64(len(batch.failures))
 	for _, failure := range summary.GetErrors() {
 		index := failure.GetIndex()
-		if index < 0 || index >= int64(len(indices)) {
+		if index < 0 || index >= int64(len(batch.indices)) {
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
-		failures = append(failures, importError{Index: indices[index], Error: failure.GetError()})
+		batch.failures = append(batch.failures, importError{Index: batch.indices[index], Error: failure.GetError()})
 	}
-	slices.SortFunc(failures, func(a, b importError) int {
+	slices.SortFunc(batch.failures, func(a, b importError) int {
 		return cmp.Compare(a.Index, b.Index)
 	})
-	writeJSON(w, http.StatusOK, importResponse{Accepted: summary.GetAccepted(), Rejected: rejected, Errors: failures})
+	writeJSON(w, http.StatusOK, importResponse{Accepted: summary.GetAccepted(), Rejected: rejected, Errors: batch.failures})
 }

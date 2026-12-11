@@ -15,5 +15,13 @@ type ExpenseRepository interface {
 	Add(ctx context.Context, tx Transaction) (Transaction, error)
 	List(ctx context.Context) ([]Transaction, error)
 	SumByCategory(ctx context.Context, category string) (int, error)
+	CategoryTotalsReader
+}
+
+type CategoryTotalsReader interface {
 	TotalsByCategory(ctx context.Context, from, to time.Time) ([]CategoryTotal, error)
+}
+
+type CategoryWriter interface {
+	WithCategories(ctx context.Context, categories []string, write func(context.Context) error) error
 }
