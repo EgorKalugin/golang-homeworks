@@ -18,9 +18,13 @@ const (
 	initialVersion  = "initial"
 )
 
+type versionSource interface {
+	ReportVersion(context.Context) (string, error)
+}
+
 type ReportSource interface {
 	domain.CategoryTotalsReader
-	ReportVersion(context.Context) (string, error)
+	versionSource
 }
 
 type ReportRepository struct {
@@ -45,32 +49,37 @@ func (r *ReportRepository) TotalsByCategory(ctx context.Context, from, to time.T
 	}
 
 	key := fmt.Sprintf("%s%d:%s:%s:%s", ReportKeyPrefix, domain.UserID(ctx), version, from.Format(dateLayout), to.Format(dateLayout))
-	var totals []domain.CategoryTotal
+	return readThrough(ctx, r.kv, key, reportTTL, "report", func(ctx context.Context) ([]domain.CategoryTotal, error) {
+		if version == initialVersion {
+			// Every data write creates a version. This snapshot was empty when
+			// we read it, even if a concurrent first write has since committed.
+			return []domain.CategoryTotal{}, nil
+		}
+		return r.source.TotalsByCategory(ctx, from, to)
+	})
+}
+
+func readThrough[T any](ctx context.Context, kv *cache.Cache, key string, ttl time.Duration, name string, load func(context.Context) (T, error)) (T, error) {
+	var value T
 	cacheCtx, cancel := context.WithTimeout(ctx, cacheTimeout)
-	found, err := r.kv.GetJSON(cacheCtx, key, &totals)
+	found, err := kv.GetJSON(cacheCtx, key, &value)
 	cancel()
 	if err != nil {
-		log.Printf("report cache: %v", err)
+		log.Printf("%s cache: %v", name, err)
 	} else if found {
-		log.Printf("report cache hit: %s", key)
-		return totals, nil
+		log.Printf("%s cache hit: %s", name, key)
+		return value, nil
 	}
-	log.Printf("report cache miss: %s", key)
+	log.Printf("%s cache miss: %s", name, key)
 
-	if version == initialVersion {
-		// Every data write creates a version. This snapshot was empty when
-		// we read it, even if a concurrent first write has since committed.
-		totals = []domain.CategoryTotal{}
-	} else {
-		totals, err = r.source.TotalsByCategory(ctx, from, to)
-		if err != nil {
-			return nil, err
-		}
+	value, err = load(ctx)
+	if err != nil {
+		return value, err
 	}
 	cacheCtx, cancel = context.WithTimeout(ctx, cacheTimeout)
 	defer cancel()
-	if err := r.kv.SetJSON(cacheCtx, key, totals, reportTTL); err != nil {
-		log.Printf("report cache: %v", err)
+	if err := kv.SetJSON(cacheCtx, key, value, ttl); err != nil {
+		log.Printf("%s cache: %v", name, err)
 	}
-	return totals, nil
+	return value, nil
 }

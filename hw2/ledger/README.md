@@ -26,6 +26,11 @@ same transaction as the write, so the next report uses a new Redis key. Ledger
 logs `report cache miss` and `report cache hit` on cacheable requests and can
 calculate reports from PostgreSQL when Redis is unavailable.
 
+Budget lists use Redis keys of the form `budgets:all:<user_id>:<version>` with
+a TTL of 20 seconds. Budget writes advance the same PostgreSQL version, so the
+next list request uses a fresh key. If Redis is unavailable, Ledger lists budgets
+from PostgreSQL.
+
 ## Local process
 
 Set `DATABASE_URL` to the PostgreSQL DSN and apply Goose migrations before
@@ -58,7 +63,7 @@ legacy owner during startup.
 | `domain` | Models, validation, errors and repository interfaces |
 | `service` | Budget checks, transaction import and reports |
 | `internal/repository/pg` | PostgreSQL queries and transaction locking |
-| `internal/repository/cached` | Redis read-through cache for reports |
+| `internal/repository/cached` | Redis read-through cache for reports and budget lists |
 | `internal/repository/memory` | In-memory repositories for tests |
 | `internal/rpc` | gRPC handlers, owner metadata and status mapping |
 | `app` | Configuration and dependency wiring |
@@ -69,7 +74,8 @@ Use a **separate database** for integration tests because the test suite
 truncates the budgets, expenses, and report versions tables. Set
 `TEST_DATABASE_URL` explicitly to fail if the database is unavailable.
 For Redis coverage, set `REDIS_ADDR` to a test Redis instance. The tests use
-`TEST_REDIS_DB`, which defaults to `15`, and delete report cache keys in that database.
+`TEST_REDIS_DB`, which defaults to `15`, and delete report and budget list cache
+keys in that database.
 
 ```sh
 createdb -h localhost -U postgres cashapp_test

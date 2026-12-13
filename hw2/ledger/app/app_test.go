@@ -61,6 +61,7 @@ func dropCache(t *testing.T, kv *cache.Cache) {
 	t.Helper()
 	ctx := context.Background()
 	require.NoError(t, kv.DelPrefix(ctx, cached.ReportKeyPrefix))
+	require.NoError(t, kv.DelPrefix(ctx, cached.BudgetKeyPrefix))
 }
 
 func TestNewFailsOnBadDSN(t *testing.T) {
@@ -203,6 +204,52 @@ func TestReportCacheRefreshesAndIsolatesUsers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 250, *got.Categories[1].BudgetLimit)
 	assert.InDelta(t, 40.4, *got.Categories[1].BudgetUsedPercent, 0.00001)
+}
+
+func TestBudgetListCacheRefreshesAndIsolatesUsers(t *testing.T) {
+	svc, kv, conn := newTestService(t)
+	if kv == nil {
+		t.Skip("redis unavailable")
+	}
+	first := domain.WithUserID(t.Context(), 42)
+	other := domain.WithUserID(t.Context(), 43)
+	budget := domain.Budget{Category: "food", Limit: 200}
+	require.NoError(t, svc.SetBudget(first, budget))
+
+	got, err := svc.ListBudgets(first)
+	require.NoError(t, err)
+	require.Equal(t, []domain.Budget{budget}, got)
+
+	version, err := pg.NewExpenseRepository(conn).ReportVersion(first)
+	require.NoError(t, err)
+	key := fmt.Sprintf("%s42:%s", cached.BudgetKeyPrefix, version)
+	var cachedBudgets []domain.Budget
+	found, err := kv.GetJSON(first, key, &cachedBudgets)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, got, cachedBudgets)
+
+	// A Redis-only value distinguishes a cache hit from another database read.
+	cachedBudgets[0].Limit = 100
+	require.NoError(t, kv.SetJSON(first, key, cachedBudgets, 20*time.Second))
+	got, err = svc.ListBudgets(first)
+	require.NoError(t, err)
+	require.Equal(t, cachedBudgets, got)
+
+	got, err = svc.ListBudgets(other)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	budget.Limit = 300
+	require.NoError(t, svc.SetBudget(first, budget))
+	got, err = svc.ListBudgets(first)
+	require.NoError(t, err)
+	require.Equal(t, []domain.Budget{budget}, got)
+
+	require.NoError(t, svc.LoadBudgets(first, strings.NewReader(`[{"category":"books","limit":50}]`)))
+	got, err = svc.ListBudgets(first)
+	require.NoError(t, err)
+	require.Equal(t, []domain.Budget{{Category: "books", Limit: 50}, budget}, got)
 }
 
 func TestBudgetIsAtomicAcrossLedgerInstances(t *testing.T) {

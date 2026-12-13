@@ -29,7 +29,7 @@ func NewWithConfig(ctx context.Context, cfg Config) (service.Service, func(), er
 	}
 	log.Println("ledger: connected to PostgreSQL")
 
-	budgets := pg.NewBudgetRepository(conn)
+	var budgets domain.BudgetRepository = pg.NewBudgetRepository(conn)
 	expenses := pg.NewExpenseRepository(conn)
 	var reports domain.CategoryTotalsReader = expenses
 
@@ -38,6 +38,7 @@ func NewWithConfig(ctx context.Context, cfg Config) (service.Service, func(), er
 		log.Printf("ledger: redis unavailable, caching disabled: %v", err)
 	} else {
 		log.Printf("ledger: connected to Redis at %s (db %d)", cfg.Redis.Addr, cfg.Redis.DB)
+		budgets = cached.NewBudgetRepository(budgets, expenses, kv)
 		reports = cached.NewReportRepository(expenses, kv)
 	}
 
